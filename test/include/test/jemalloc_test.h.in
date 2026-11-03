@@ -10,10 +10,10 @@ extern "C" {
 #  define SIZE_T_MAX	SIZE_MAX
 #endif
 #include <stdlib.h>
+#include <stdio.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <errno.h>
-#include <math.h>
 #include <string.h>
 #ifdef _WIN32
 #  include "msvc_compat/strings.h"
