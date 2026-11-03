@@ -1,5 +1,3 @@
-#include <stdio.h>
-
 #include "test/jemalloc_test.h"
 
 static_assert(JEMALLOC_INFALLIBLE_NEW == 1);

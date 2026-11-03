@@ -1,7 +1,5 @@
 #include "test/jemalloc_test.h"
 
-#include <stdio.h>
-
 /*
  * Print the sizes of various important core data structures.  OK, I guess this
  * isn't really a "stress" test, but it does give useful information about
