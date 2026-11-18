@@ -12,6 +12,8 @@
  * including it alone is safe.
  */
 #include "jemalloc/internal/os/fmt.h"
+/* os/file.h is likewise a leaf module that does not include malloc_io.h. */
+#include "jemalloc/internal/os/file.h"
 
 /* Size of stack-allocated buffer passed to buferror(). */
 #define BUFERROR_BUF 64
@@ -53,22 +55,12 @@ ssize_t malloc_read_fd(int fd, void *buf, size_t count);
 
 static inline int
 malloc_open(const char *path, int flags) {
-#if defined(JEMALLOC_USE_SYSCALL) && defined(SYS_open)
-	return (int)syscall(SYS_open, path, flags);
-#elif defined(JEMALLOC_USE_SYSCALL) && defined(SYS_openat)
-	return (int)syscall(SYS_openat, AT_FDCWD, path, flags);
-#else
-	return open(path, flags);
-#endif
+	return os_file_open(path, flags, 0);
 }
 
 static inline int
 malloc_close(int fd) {
-#if defined(JEMALLOC_USE_SYSCALL) && defined(SYS_close)
-	return (int)syscall(SYS_close, fd);
-#else
-	return close(fd);
-#endif
+	return os_file_close(fd);
 }
 
 #endif /* JEMALLOC_INTERNAL_MALLOC_IO_H */

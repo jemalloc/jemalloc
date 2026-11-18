@@ -7,6 +7,7 @@
 #include "jemalloc/internal/emitter.h"
 #include "jemalloc/internal/fxp.h"
 #include "jemalloc/internal/mutex_prof.h"
+#include "jemalloc/internal/os.h"
 #include "jemalloc/internal/prof.h"
 #include "jemalloc/internal/prof_inlines.h"
 #include "jemalloc/internal/prof_stats.h"
@@ -40,6 +41,8 @@ char opt_stats_print_opts[stats_print_tot_num_options + 1] = "";
 
 int64_t opt_stats_interval = STATS_INTERVAL_DEFAULT;
 char    opt_stats_interval_opts[stats_print_tot_num_options + 1] = "";
+
+char opt_stats_prefix[STATS_PREFIX_LEN] = "";
 
 static counter_accum_t stats_interval_accumulated;
 /* Per thread batch accum size for stats_interval. */
@@ -2568,6 +2571,7 @@ stats_general_opts(emitter_t *emitter) {
 	OPT_WRITE_CHAR_P("stats_print_opts")
 	OPT_WRITE_INT64("stats_interval")
 	OPT_WRITE_CHAR_P("stats_interval_opts")
+	OPT_WRITE_CHAR_P("stats_prefix")
 	OPT_WRITE_CHAR_P("zero_realloc")
 	OPT_WRITE_SIZE_T("process_madvise_max_batch")
 	OPT_WRITE_BOOL("disable_large_size_classes")
@@ -2898,6 +2902,67 @@ stats_interval_postponed_event_wait(tsd_t *tsd) {
 	return TE_MIN_START_WAIT;
 }
 
+static int
+stats_open_file_impl(const char *filename, int mode) {
+	return os_file_create(filename, mode);
+}
+stats_open_file_t *JET_MUTABLE stats_open_file = stats_open_file_impl;
+
+stats_write_file_t *JET_MUTABLE stats_write_file = malloc_write_fd;
+
+static atomic_zu_t stats_dump_seq = ATOMIC_INIT(0);
+
+typedef struct {
+	int  fd;
+	bool error;
+} stats_dump_arg_t;
+
+static void
+stats_dump_write_cb(void *opaque, const char *s) {
+	stats_dump_arg_t *arg = (stats_dump_arg_t *)opaque;
+	if (arg->error) {
+		return;
+	}
+	size_t len = strlen(s);
+	arg->error = (stats_write_file(arg->fd, s, len) != (ssize_t)len);
+}
+
+void
+stats_dump(const char *opts) {
+	if (opt_stats_prefix[0] == '\0') {
+		je_malloc_stats_print(NULL, NULL, opts);
+		return;
+	}
+	char   filename[STATS_PREFIX_LEN + 64];
+	size_t seq = atomic_fetch_add_zu(&stats_dump_seq, 1, ATOMIC_RELAXED);
+	malloc_snprintf(filename, sizeof(filename), "%s.%d.%zu.stats",
+	    opt_stats_prefix, os_process_id(), seq);
+	int fd = stats_open_file(filename, 0644);
+	if (fd == -1) {
+		malloc_printf(
+		    "<jemalloc>: failed to open \"%s\" for stats output\n",
+		    filename);
+		if (opt_abort) {
+			abort();
+		}
+		return;
+	}
+	stats_dump_arg_t arg = {fd, false};
+	je_malloc_stats_print(stats_dump_write_cb, &arg, opts);
+	/* close() can report a write error deferred by the file system. */
+	if (os_file_close(fd) != 0) {
+		arg.error = true;
+	}
+	if (arg.error) {
+		malloc_printf(
+		    "<jemalloc>: failed to write stats output to \"%s\"\n",
+		    filename);
+		if (opt_abort) {
+			abort();
+		}
+	}
+}
+
 static void
 stats_interval_event_handler(tsd_t *tsd) {
 	uint64_t last_event = thread_allocated_last_event_get(tsd);
@@ -2908,7 +2973,7 @@ stats_interval_event_handler(tsd_t *tsd) {
 	assert(elapsed > 0 && elapsed != TE_INVALID_ELAPSED);
 	if (counter_accum(
 	        tsd_tsdn(tsd), &stats_interval_accumulated, elapsed)) {
-		je_malloc_stats_print(NULL, NULL, opt_stats_interval_opts);
+		stats_dump(opt_stats_interval_opts);
 	}
 }
 
