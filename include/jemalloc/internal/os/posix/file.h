@@ -82,4 +82,33 @@ os_readlink(const char *path, char *buf, size_t bufsize) {
 #endif
 }
 
+JEMALLOC_ALWAYS_INLINE int
+os_file_open(const char *path, int flags, int mode) {
+#if defined(JEMALLOC_USE_SYSCALL) && defined(SYS_open)
+	return (int)syscall(SYS_open, path, flags, mode);
+#elif defined(JEMALLOC_USE_SYSCALL) && defined(SYS_openat)
+	return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+#else
+	return open(path, flags, mode);
+#endif
+}
+
+JEMALLOC_ALWAYS_INLINE int
+os_file_create(const char *path, int mode) {
+	int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_CLOEXEC
+	flags |= O_CLOEXEC;
+#endif
+	return os_file_open(path, flags, mode);
+}
+
+JEMALLOC_ALWAYS_INLINE int
+os_file_close(int fd) {
+#if defined(JEMALLOC_USE_SYSCALL) && defined(SYS_close)
+	return (int)syscall(SYS_close, fd);
+#else
+	return close(fd);
+#endif
+}
+
 #endif /* JEMALLOC_INTERNAL_OS_POSIX_FILE_H */

@@ -27,6 +27,17 @@ JEMALLOC_ALWAYS_INLINE ssize_t os_file_read(int fd, void *buf, size_t bytes);
 /* Read the target of the symlink at path into buf. */
 JEMALLOC_ALWAYS_INLINE ssize_t os_readlink(const char *path, char *buf,
     size_t bufsize);
+/*
+ * Open path with open(2)-style flags; mode gives the permission bits of a file
+ * that O_CREAT creates.  Returns a file descriptor, or -1 on failure.
+ */
+JEMALLOC_ALWAYS_INLINE int os_file_open(const char *path, int flags, int mode);
+/*
+ * Open path for writing, creating it with the given permission bits or
+ * truncating it if it exists.
+ */
+JEMALLOC_ALWAYS_INLINE int os_file_create(const char *path, int mode);
+JEMALLOC_ALWAYS_INLINE int os_file_close(int fd);
 
 #if defined(_WIN32)
 #  include "jemalloc/internal/os/windows/file.h"
