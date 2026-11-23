@@ -6,9 +6,17 @@
 #include "jemalloc/internal/ehooks.h"
 #include "jemalloc/internal/extent_mmap.h"
 #include "jemalloc/internal/mutex.h"
+#include "jemalloc/internal/os.h"
+#include "jemalloc/internal/pages.h"
 #include "jemalloc/internal/sz.h"
 
 JET_EXTERN ehooks_t *base_ehooks_get_for_metadata(base_t *base);
+
+/*
+ * Default alignment when THP is not enabled.  Set to constant 2M in case the
+ * HUGEPAGE value is unexpectedly high (which would cause VM over-reservation).
+ */
+#define BASE_BLOCK_MIN_ALIGN_DEFAULT ((size_t)2 << 20)
 
 /*
  * In auto mode, arenas switch to huge pages for the base allocator on the
@@ -47,23 +55,31 @@ metadata_thp_madvise(void) {
 	    (init_system_thp_mode == system_thp_mode_madvise));
 }
 
+/*
+ * Minimum alignment (and block-size rounding granularity) for base blocks.
+ * Use huge page alignment when opt_metadata_thp is enabled or auto; otherwise
+ * use OS VM allocation granularity when the OS does not overcommit.
+ */
+size_t
+base_block_min_align(void) {
+	assert(os_alloc_granularity != 0);
+	if (metadata_thp_enabled()) {
+		return HUGEPAGE;
+	}
+	if (!os_overcommits) {
+		return PAGE_CEILING(os_alloc_granularity);
+	}
+	return BASE_BLOCK_MIN_ALIGN_DEFAULT;
+}
+
 static void *
 base_map(tsdn_t *tsdn, ehooks_t *ehooks, unsigned ind, size_t size) {
-	void *addr;
-	bool  zero = true;
-	bool  commit = true;
+	void  *addr;
+	bool   zero = true;
+	bool   commit = true;
+	size_t alignment = base_block_min_align();
 
-	/*
-	 * Use huge page sizes and alignment when opt_metadata_thp is enabled
-	 * or auto.
-	 */
-	size_t alignment;
-	if (opt_metadata_thp == metadata_thp_disabled) {
-		alignment = BASE_BLOCK_MIN_ALIGN;
-	} else {
-		assert(size == HUGEPAGE_CEILING(size));
-		alignment = HUGEPAGE;
-	}
+	assert(size == ALIGNMENT_CEILING(size, alignment));
 	if (ehooks_are_default(ehooks)) {
 		addr = extent_alloc_mmap(NULL, size, alignment, &zero, &commit);
 	} else {
@@ -356,9 +372,7 @@ base_extent_bump_alloc(
 
 static size_t
 base_block_size_ceil(size_t block_size) {
-	return opt_metadata_thp == metadata_thp_disabled
-	    ? ALIGNMENT_CEILING(block_size, BASE_BLOCK_MIN_ALIGN)
-	    : HUGEPAGE_CEILING(block_size);
+	return ALIGNMENT_CEILING(block_size, base_block_min_align());
 }
 
 /*

@@ -302,4 +302,9 @@ os_vm_page_size(void) {
 #endif
 }
 
+JEMALLOC_ALWAYS_INLINE size_t
+os_vm_alloc_granularity(void) {
+	return os_vm_page_size();
+}
+
 #endif /* JEMALLOC_INTERNAL_OS_POSIX_VM_H */

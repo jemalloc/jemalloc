@@ -120,4 +120,11 @@ os_vm_page_size(void) {
 	return (size_t)si.dwPageSize;
 }
 
+JEMALLOC_ALWAYS_INLINE size_t
+os_vm_alloc_granularity(void) {
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	return (size_t)si.dwAllocationGranularity;
+}
+
 #endif /* JEMALLOC_INTERNAL_OS_WINDOWS_VM_H */

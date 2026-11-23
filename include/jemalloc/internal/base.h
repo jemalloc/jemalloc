@@ -6,12 +6,6 @@
 #include "jemalloc/internal/ehooks.h"
 #include "jemalloc/internal/mutex.h"
 
-/*
- * Alignment when THP is not enabled.  Set to constant 2M in case the HUGEPAGE
- * value is unexpected high (which would cause VM over-reservation).
- */
-#define BASE_BLOCK_MIN_ALIGN ((size_t)2 << 20)
-
 enum metadata_thp_mode_e {
 	metadata_thp_disabled = 0,
 	/*
@@ -101,7 +95,8 @@ metadata_thp_enabled(void) {
 	return (opt_metadata_thp != metadata_thp_disabled);
 }
 
-base_t *b0get(void);
+size_t   base_block_min_align(void);
+base_t  *b0get(void);
 base_t *base_new(tsdn_t *tsdn, unsigned ind, const extent_hooks_t *extent_hooks,
     bool metadata_use_hooks);
 void    base_delete(tsdn_t *tsdn, base_t *base);
