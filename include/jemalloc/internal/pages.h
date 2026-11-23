@@ -7,6 +7,11 @@
 
 /* Actual operating system page size, detected during bootstrap, <= PAGE. */
 extern size_t os_page;
+/*
+ * Operating system VM allocation granularity, detected during bootstrap,
+ * >= os_page.
+ */
+extern size_t os_alloc_granularity;
 
 #ifdef DYNAMIC_PAGE_SIZE
 #	undef LG_PAGE

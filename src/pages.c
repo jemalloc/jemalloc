@@ -20,6 +20,11 @@ size_t   hugepage_pages;
 
 /* Actual operating system page size, detected during bootstrap, <= PAGE. */
 size_t os_page;
+/*
+ * Operating system VM allocation granularity, detected during bootstrap,
+ * >= os_page.
+ */
+size_t os_alloc_granularity;
 
 /* Set here. Consumed by os_vm_reserve/os_vm_commit_impl in os/posix/vm.h. */
 int mmap_flags;
@@ -554,6 +559,13 @@ pages_pre_boot(void) {
 			abort();
 		}
 		return true;
+	}
+
+	os_alloc_granularity = os_vm_alloc_granularity();
+	if (os_alloc_granularity == 0
+	    || (os_alloc_granularity & (os_alloc_granularity - 1)) != 0
+	    || os_alloc_granularity < os_page) {
+		os_alloc_granularity = os_page;
 	}
 
 	return false;

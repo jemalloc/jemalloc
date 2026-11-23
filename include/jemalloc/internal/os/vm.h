@@ -34,6 +34,7 @@ JEMALLOC_ALWAYS_INLINE void os_vm_mark_guards(void *head, void *tail);
 JEMALLOC_ALWAYS_INLINE void os_vm_unmark_guards(void *head, void *tail);
 JEMALLOC_ALWAYS_INLINE bool os_vm_purge_lazy(void *addr, size_t size);
 JEMALLOC_ALWAYS_INLINE size_t os_vm_page_size(void);
+JEMALLOC_ALWAYS_INLINE size_t os_vm_alloc_granularity(void);
 
 #if defined(_WIN32)
 #  include "jemalloc/internal/os/windows/vm.h"
