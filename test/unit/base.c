@@ -249,10 +249,73 @@ TEST_BEGIN(test_base_ehooks_get_for_metadata_custom_hook) {
 }
 TEST_END
 
+#define BASE_STATS_NTHREADS 4
+#define BASE_STATS_NALLOCS 50000
+
+typedef struct {
+	base_t  *base;
+	unsigned nfailed;
+} base_stats_arg_t;
+
+static void *
+base_stats_thd(void *varg) {
+	base_stats_arg_t *arg = (base_stats_arg_t *)varg;
+	tsdn_t           *tsdn = tsd_tsdn(tsd_fetch());
+	for (unsigned i = 0; i < BASE_STATS_NALLOCS; i++) {
+		if (base_alloc_edata(tsdn, arg->base) == NULL) {
+			arg->nfailed++;
+		}
+	}
+	return NULL;
+}
+
+TEST_BEGIN(test_base_stats_concurrent) {
+	test_skip_if(!config_stats);
+	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+	base_t *base = base_new(tsdn, 0,
+	    (extent_hooks_t *)&ehooks_default_extent_hooks,
+	    /* metadata_use_hooks */ true);
+	assert_ptr_not_null(base, "Unexpected base_new() failure");
+
+	size_t allocated, edata0, edata1, edata2, rtree, resident, mapped,
+	    n_thp;
+	base_stats_get(tsdn, base, &allocated, &edata0, &rtree, &resident,
+	    &mapped, &n_thp);
+	/* Size of one edata allocation, as accounted by base_alloc_edata(). */
+	assert_ptr_not_null(
+	    base_alloc_edata(tsdn, base), "Unexpected base_alloc_edata() failure");
+	base_stats_get(tsdn, base, &allocated, &edata1, &rtree, &resident,
+	    &mapped, &n_thp);
+	size_t edata_usize = edata1 - edata0;
+
+	thd_t            thds[BASE_STATS_NTHREADS];
+	base_stats_arg_t args[BASE_STATS_NTHREADS];
+	for (unsigned i = 0; i < BASE_STATS_NTHREADS; i++) {
+		args[i].base = base;
+		args[i].nfailed = 0;
+		thd_create(&thds[i], base_stats_thd, &args[i]);
+	}
+	for (unsigned i = 0; i < BASE_STATS_NTHREADS; i++) {
+		thd_join(thds[i], NULL);
+		expect_u_eq(args[i].nfailed, 0,
+		    "Unexpected base_alloc_edata() failure in thread %u", i);
+	}
+
+	base_stats_get(tsdn, base, &allocated, &edata2, &rtree, &resident,
+	    &mapped, &n_thp);
+	expect_zu_eq(edata2 - edata1,
+	    (size_t)BASE_STATS_NTHREADS * BASE_STATS_NALLOCS * edata_usize,
+	    "Concurrent base_alloc_edata() calls lost edata_allocated updates");
+
+	base_delete(tsdn, base);
+}
+TEST_END
+
 int
 main(void) {
 	return test(test_base_hooks_default, test_base_hooks_null,
 	    test_base_hooks_not_null,
 	    test_base_ehooks_get_for_metadata_default_hook,
-	    test_base_ehooks_get_for_metadata_custom_hook);
+	    test_base_ehooks_get_for_metadata_custom_hook,
+	    test_base_stats_concurrent);
 }
