@@ -387,7 +387,8 @@ arena_extent_alloc_large(
 	}
 
 	if (config_stats) {
-		arena_large_malloc_stats_update(tsdn, arena, usize, szind);
+		arena_large_malloc_stats_update(
+		    tsdn, arena, usize, edata_szind_get(edata));
 	}
 	if (sz_large_pad != 0) {
 		arena_cache_oblivious_randomize(tsdn, arena, edata, alignment);
