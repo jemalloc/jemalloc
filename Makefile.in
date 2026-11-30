@@ -569,11 +569,15 @@ endif
 
 $(C_SYMS): %.sym:
 	@mkdir -p $(@D)
-	$(DUMP_SYMS) $< | $(AWK) -f $(objroot)include/jemalloc/internal/private_symbols.awk > $@
+	$(DUMP_SYMS) $< > $@.raw
+	$(AWK) -f $(objroot)include/jemalloc/internal/private_symbols.awk < $@.raw > $@
+	$(RM) $@.raw
 
 $(C_JET_SYMS): %.sym:
 	@mkdir -p $(@D)
-	$(DUMP_SYMS) $< | $(AWK) -f $(objroot)include/jemalloc/internal/private_symbols_jet.awk > $@
+	$(DUMP_SYMS) $< > $@.raw
+	$(AWK) -f $(objroot)include/jemalloc/internal/private_symbols_jet.awk < $@.raw > $@
+	$(RM) $@.raw
 
 $(objroot)include/jemalloc/internal/private_namespace.gen.h: $(C_SYMS)
 	$(SHELL) $(srcroot)include/jemalloc/internal/private_namespace.sh $^ > $@
@@ -823,12 +827,14 @@ clean:
 	rm -f $(PRIVATE_NAMESPACE_GEN_HDRS)
 	rm -f $(C_SYM_OBJS)
 	rm -f $(C_SYMS)
+	rm -f $(C_SYMS:%=%.raw)
 	rm -f $(C_OBJS)
 	rm -f $(CPP_OBJS)
 	rm -f $(C_PIC_OBJS)
 	rm -f $(CPP_PIC_OBJS)
 	rm -f $(C_JET_SYM_OBJS)
 	rm -f $(C_JET_SYMS)
+	rm -f $(C_JET_SYMS:%=%.raw)
 	rm -f $(C_JET_OBJS)
 	rm -f $(C_TESTLIB_OBJS)
 	rm -f $(C_SYM_OBJS:%.$(O)=%.d)
