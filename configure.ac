@@ -3098,35 +3098,16 @@ if test "x${je_cv_gettid}" = "xyes" ; then
   AC_DEFINE([JEMALLOC_HAVE_GETTID], [ ], [ ])
 fi
 
+dnl AC_FUNC_STRERROR_R dereferences strerror_r's result, so an int return
+dnl type fails to compile whatever the warnings: an unrelated warning from
+dnl the system headers (such as glibc's "_FORTIFY_SOURCE requires compiling
+dnl with optimization" under -O0) cannot change the answer.
 JE_CFLAGS_SAVE()
 JE_CFLAGS_ADD([-D_GNU_SOURCE])
-JE_CFLAGS_ADD([-Werror])
-if test "x${je_cv_cray}" = "xyes" ; then
-  JE_CFLAGS_ADD([-herror_on_warning])
-fi
-JE_COMPILABLE([strerror_r returns char with gnu source], [
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-], [
-  char *buffer = (char *) malloc(100);
-  char *error = strerror_r(EINVAL, buffer, 100);
-  printf("%s\n", error);
-], [je_cv_strerror_r_returns_char_with_gnu_source])
-if test "x${je_cv_strerror_r_returns_char_with_gnu_source}" = "xno" ; then
-  JE_COMPILABLE([strerror_r header only], [
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-], [], [je_cv_strerror_r_header_pass])
-fi
+AC_FUNC_STRERROR_R
 JE_CFLAGS_RESTORE()
-if test "x${je_cv_strerror_r_returns_char_with_gnu_source}" = "xyes" ; then
+if test "x${ac_cv_func_strerror_r_char_p}" = "xyes" ; then
   AC_DEFINE([JEMALLOC_STRERROR_R_RETURNS_CHAR_WITH_GNU_SOURCE], [ ], [ ])
-elif test "x${je_cv_strerror_r_header_pass}" = "xno" ; then
-  AC_MSG_ERROR([cannot determine return type of strerror_r])
 fi
 
 dnl ============================================================================
