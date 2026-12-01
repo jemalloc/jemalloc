@@ -1146,6 +1146,22 @@ if test "x${je_cv_cold}" = "xyes" ; then
   AC_DEFINE([JEMALLOC_HAVE_ATTR_COLD], [ ], [ ])
 fi
 
+dnl Check for uninitialized attribute support.
+JE_CFLAGS_SAVE()
+JE_CFLAGS_ADD([-Werror])
+if test "x${je_cv_cray}" = "xyes" ; then
+  JE_CFLAGS_ADD([-herror_on_warning])
+fi
+JE_COMPILABLE([uninitialized attribute], [],
+              [int x __attribute__((__uninitialized__));
+               x = 0;
+               return x;],
+              [je_cv_uninitialized])
+JE_CFLAGS_RESTORE()
+if test "x${je_cv_uninitialized}" = "xyes" ; then
+  AC_DEFINE([JEMALLOC_HAVE_ATTR_UNINITIALIZED], [ ], [ ])
+fi
+
 dnl Check for deprecated attribute support.
 JE_CFLAGS_SAVE()
 JE_CFLAGS_ADD([-Wdeprecated-declarations])
