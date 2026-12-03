@@ -218,9 +218,10 @@
       allocates <parameter>size</parameter> bytes of memory such that the
       allocation's base address is a multiple of
       <parameter>alignment</parameter>.  The requested
-      <parameter>alignment</parameter> must be a power of 2.  Behavior is
-      undefined if <parameter>size</parameter> is not an integral multiple of
-      <parameter>alignment</parameter>.</para>
+      <parameter>alignment</parameter> must be a power of 2.  The requested
+      <parameter>size</parameter> need not be an integral multiple of
+      <parameter>alignment</parameter>; jemalloc rounds it up to a valid
+      allocation size.</para>
 
       <para>The <function>realloc()</function> function changes the
       size of the previously allocated memory referenced by
