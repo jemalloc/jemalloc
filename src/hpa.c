@@ -1285,6 +1285,7 @@ hpa_shard_destroy(tsdn_t *tsdn, hpa_shard_t *shard) {
 		psset_remove(&shard->psset, ps);
 		shard->central->hooks.unmap(hpdata_addr_get(ps), HUGEPAGE);
 	}
+	assert(psset_ndirty(&shard->psset) == 0);
 }
 
 void

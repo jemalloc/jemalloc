@@ -411,6 +411,15 @@ TEST_END
 
 int
 main(void) {
+#ifdef ARENA_RESET_WITH_HPA
+	/* hpa:true in the .sh would abort init where the HPA is unsupported. */
+	if (hpa_supported()) {
+		opt_hpa = true;
+	} else {
+		return test_status_skip;
+	}
+#endif /* ARENA_RESET_WITH_HPA */
+
 	return test(test_arena_reset, test_arena_destroy_initial,
 	    test_arena_destroy_hooks_default, test_arena_destroy_hooks_unmap,
 	    test_arena_reset_nonfull_slabs);
