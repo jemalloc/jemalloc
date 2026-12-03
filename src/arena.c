@@ -533,15 +533,23 @@ arena_reset(tsd_t *tsd, arena_t *arena) {
 	 * - Some of the functions in the transitive closure of calls assume
 	 *   appropriate locks are held, and in some cases these locks are
 	 *   temporarily dropped to avoid lock order reversal or deadlock due to
-	 *   reentry.
+	 *   reentry.  For example, the large allocation loop below drops
+	 *   large_mtx around each deallocation, since large_dalloc() acquires
+	 *   large_mtx itself as well as locks that rank below it.  Likewise,
+	 *   arena_bin_reset() drops bin->lock around arena_slab_dalloc().
 	 * - mallctl("epoch", ...) may concurrently refresh stats.  While
 	 *   strictly speaking this is a "concurrent operation", disallowing
 	 *   stats refreshes would impose an inconvenient burden.
+	 *
+	 *   Dropping a lock mid-iteration is safe only because of the caller's
+	 *   guarantee: nothing else modifies the lists being drained, and stats
+	 *   refreshes don't traverse them.
 	 */
 
 	/* Large allocations. */
 	malloc_mutex_lock(tsd_tsdn(tsd), &arena->large_mtx);
 
+	/* large_dalloc() unlinks edata, so re-reading the head advances. */
 	for (edata_t *edata = edata_list_active_first(&arena->large);
 	    edata != NULL; edata = edata_list_active_first(&arena->large)) {
 		void  *ptr = edata_base_get(edata);
