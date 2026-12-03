@@ -2810,6 +2810,14 @@ thread_tcache_enabled_ctl(tsd_t *tsd, const size_t *mib, size_t miblen,
 
 	bool newval = false;
 	int ret = ctl_write(&newval, sizeof(newval), newp, newlen);
+	/*
+	 * A dying thread's TSD is never cleaned up again, and hooks run with
+	 * arena locks held; refuse to (de)allocate the tcache in either case.
+	 */
+	if (ret == 0 && newp != NULL && newval != oldval
+	    && tsd_reentrancy_level_get(tsd) > 0) {
+		ret = EFAULT;
+	}
 	if (ret == 0 && newp != NULL) {
 		tcache_enabled_set(tsd, newval);
 	}
