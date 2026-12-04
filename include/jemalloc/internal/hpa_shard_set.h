@@ -174,7 +174,8 @@ void hpa_shard_sets_set_deferral_allowed(
 void     hpa_shard_sets_do_deferred_work(tsdn_t *tsdn, hpa_shard_sets_t *sets);
 uint64_t hpa_shard_sets_time_until_deferred_work(
     tsdn_t *tsdn, hpa_shard_sets_t *sets);
-void hpa_shard_sets_flush(tsdn_t *tsdn, hpa_shard_sets_t *sets);
+/* Returns whether any shard has deferred work after the flush. */
+bool hpa_shard_sets_flush(tsdn_t *tsdn, hpa_shard_sets_t *sets);
 
 /*
  * Adds the statistics of the given shard of shard_set to stats, and those of

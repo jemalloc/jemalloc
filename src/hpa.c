@@ -1220,7 +1220,8 @@ hpa_time_until_deferred_work(tsdn_t *tsdn, hpa_shard_t *shard) {
 	return time_ns;
 }
 
-static void
+/* Returns whether the shard has deferred work after the flush. */
+static bool
 hpa_sec_flush_impl(tsdn_t *tsdn, hpa_shard_t *shard) {
 	edata_list_active_t to_flush;
 	edata_list_active_init(&to_flush);
@@ -1228,6 +1229,7 @@ hpa_sec_flush_impl(tsdn_t *tsdn, hpa_shard_t *shard) {
 	sec_flush(tsdn, &shard->sec, &to_flush);
 	bool deferred_work_generated;
 	hpa_dalloc_batch(tsdn, shard, &to_flush, &deferred_work_generated);
+	return deferred_work_generated;
 }
 
 void
@@ -1240,9 +1242,9 @@ hpa_shard_disable(tsdn_t *tsdn, hpa_shard_t *shard) {
 	malloc_mutex_unlock(tsdn, &shard->mtx);
 }
 
-void
+bool
 hpa_shard_flush(tsdn_t *tsdn, hpa_shard_t *shard) {
-	hpa_sec_flush_impl(tsdn, shard);
+	return hpa_sec_flush_impl(tsdn, shard);
 }
 
 static void

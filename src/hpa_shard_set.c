@@ -272,9 +272,20 @@ hpa_shard_sets_time_until_deferred_work(tsdn_t *tsdn, hpa_shard_sets_t *sets) {
 	return time;
 }
 
-void
+bool
 hpa_shard_sets_flush(tsdn_t *tsdn, hpa_shard_sets_t *sets) {
-	hpa_shard_sets_for_each_shard(tsdn, sets, hpa_shard_flush);
+	bool deferred_work_generated = false;
+	for (unsigned i = 0; i < sets->nsets; i++) {
+		hpa_shard_set_t *shard_set = &sets->sets[i];
+		for (unsigned j = 0; j < shard_set->nshards; j++) {
+			hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
+			    &shard_set->shards[j], ATOMIC_ACQUIRE);
+			if (shard != NULL && hpa_shard_flush(tsdn, shard)) {
+				deferred_work_generated = true;
+			}
+		}
+	}
+	return deferred_work_generated;
 }
 
 size_t

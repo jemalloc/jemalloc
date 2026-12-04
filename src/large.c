@@ -65,7 +65,7 @@ large_ralloc_no_move_shrink(tsdn_t *tsdn, edata_t *edata, size_t usize) {
 
 	assert(old_usize > usize);
 
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	bool err = pa_shrink(tsdn, &arena->pa_shard, edata, old_size,
 	    usize + sz_large_pad, sz_size2index(usize),
 	    &deferred_work_generated);
@@ -73,7 +73,8 @@ large_ralloc_no_move_shrink(tsdn_t *tsdn, edata_t *edata, size_t usize) {
 		return true;
 	}
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 	arena_extent_ralloc_large_shrink(tsdn, arena, edata, old_usize);
 
@@ -91,12 +92,13 @@ large_ralloc_no_move_expand(
 
 	szind_t szind = sz_size2index(usize);
 
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	bool err = pa_expand(tsdn, &arena->pa_shard, edata, old_size, new_size,
 	    szind, zero, &deferred_work_generated);
 
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 
 	if (err) {
@@ -239,10 +241,11 @@ large_dalloc_prep_impl(
 
 static void
 large_dalloc_finish_impl(tsdn_t *tsdn, arena_t *arena, edata_t *edata) {
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	pa_dalloc(tsdn, &arena->pa_shard, edata, &deferred_work_generated);
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 }
 

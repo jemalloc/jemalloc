@@ -2963,6 +2963,20 @@ thread_prof_active_ctl(tsd_t *tsd, const size_t *mib, size_t miblen, void *oldp,
 	return ret;
 }
 
+/*
+ * Purges the shard as much as possible, notifying the background thread that
+ * drives the HPA pages the flush left dirty.
+ */
+static void
+ctl_pa_shard_purge(tsdn_t *tsdn, pa_shard_t *shard) {
+	pa_deferred_work_t deferred_work_generated = pa_shard_flush(
+	    tsdn, shard, /* all */ true);
+	if (deferred_work_generated) {
+		pa_shard_handle_deferred_work(
+		    tsdn, shard, deferred_work_generated);
+	}
+}
+
 static int
 thread_idle_ctl(tsd_t *tsd, const size_t *mib, size_t miblen, void *oldp,
     size_t *oldlenp, void *newp, size_t newlen) {
@@ -2982,7 +2996,7 @@ thread_idle_ctl(tsd_t *tsd, const size_t *mib, size_t miblen, void *oldp,
 	if (opt_narenas > ncpus * 2) {
 		arena_t *arena = arena_choose(tsd, NULL);
 		if (arena != NULL) {
-			pa_shard_flush(tsd_tsdn(tsd), &arena->pa_shard, true);
+			ctl_pa_shard_purge(tsd_tsdn(tsd), &arena->pa_shard);
 		}
 		/*
 		 * The missing arena case is not actually an error; a thread
@@ -3105,8 +3119,7 @@ arena_i_decay(tsdn_t *tsdn, unsigned arena_ind, bool all) {
 	for (unsigned i = 0; i < count; i++) {
 		if (tarenas[i] != NULL) {
 			if (all) {
-				pa_shard_flush(tsdn, &tarenas[i]->pa_shard,
-				    true);
+				ctl_pa_shard_purge(tsdn, &tarenas[i]->pa_shard);
 			} else {
 				pa_shard_do_deferred_work(
 				    tsdn, &tarenas[i]->pa_shard, false);
@@ -3117,8 +3130,9 @@ arena_i_decay(tsdn_t *tsdn, unsigned arena_ind, bool all) {
 	 * An arena's purge leaves alone the HPA shard sets, which other arenas
 	 * share; purging all arenas flushes them as it does arenas' own shards.
 	 */
-	if (decay_all && all) {
-		hpa_shard_sets_flush(tsdn, &hpa_shard_sets_global);
+	if (decay_all && all
+	    && hpa_shard_sets_flush(tsdn, &hpa_shard_sets_global)) {
+		pa_wake_bg_on_hpa_sets_deferred(tsdn);
 	}
 }
 

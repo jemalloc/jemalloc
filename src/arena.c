@@ -364,8 +364,8 @@ arena_large_ralloc_stats_update(
 edata_t *
 arena_extent_alloc_large(
     tsdn_t *tsdn, arena_t *arena, size_t usize, size_t alignment, bool zero) {
-	bool   deferred_work_generated = false;
-	size_t esize = usize + sz_large_pad;
+	pa_deferred_work_t deferred_work_generated = 0;
+	size_t             esize = usize + sz_large_pad;
 
 	bool guarded = san_large_extent_decide_guard(
 	    tsdn, arena_get_ehooks(arena), esize, alignment);
@@ -381,6 +381,10 @@ arena_extent_alloc_large(
 	edata_t *edata = pa_alloc(tsdn, &arena->pa_shard, esize, usize,
 	    alignment, /* slab */ false, zero_override, guarded,
 	    &deferred_work_generated);
+	if (deferred_work_generated) {
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
+	}
 
 	if (edata == NULL) {
 		return NULL;
@@ -434,10 +438,11 @@ arena_extent_ralloc_large_expand(
 
 static void
 arena_slab_dalloc(tsdn_t *tsdn, arena_t *arena, edata_t *slab) {
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	pa_dalloc(tsdn, &arena->pa_shard, slab, &deferred_work_generated);
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 }
 
@@ -704,7 +709,7 @@ arena_destroy(tsd_t *tsd, arena_t *arena) {
 static edata_t *
 arena_slab_alloc(tsdn_t *tsdn, arena_t *arena, unsigned binshard,
     const bin_info_t *bin_info) {
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	witness_assert_depth_to_rank(
 	    tsdn_witness_tsdp_get(tsdn), WITNESS_RANK_CORE, 0);
 
@@ -715,7 +720,8 @@ arena_slab_alloc(tsdn_t *tsdn, arena_t *arena, unsigned binshard,
 	    /* slab */ true, /* zero */ false, guarded, &deferred_work_generated);
 
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 
 	if (slab == NULL) {

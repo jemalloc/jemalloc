@@ -454,7 +454,7 @@ simulate_trace(
 			bool    slab =
 			    event
 			        ->is_frequent; /* Use frequent_reuse for slab */
-			bool deferred_work_generated = false;
+			pa_deferred_work_t deferred_work_generated = 0;
 
 			/* Allocate using PA allocator */
 			edata_t *edata = pa_alloc(tsdn,
@@ -489,7 +489,7 @@ simulate_trace(
 			        == shard_ind) {
 				/* Get tsdn for PA */
 				tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-				bool    deferred_work_generated = false;
+				pa_deferred_work_t deferred_work_generated = 0;
 
 				/* Deallocate using PA allocator */
 				pa_dalloc(tsdn,
@@ -549,7 +549,7 @@ cleanup_remaining_allocations(int num_shards) {
 			int shard_ind = g_alloc_records[i].shard_ind;
 			if (shard_ind < num_shards) {
 				tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-				bool    deferred_work_generated = false;
+				pa_deferred_work_t deferred_work_generated = 0;
 
 				pa_dalloc(tsdn,
 				    &g_shard_infra[shard_ind].pa_shard,
