@@ -39,7 +39,7 @@ TEST_BEGIN(test_next_event_fast) {
 	free(p);
 
 	/* Test next_event_fast resuming to be equal to next_event. */
-	void *q = malloc(SC_LOOKUP_MAXCLASS);
+	void *q = malloc(SC_SMALL_MAXCLASS);
 	assert_ptr_not_null(q, "malloc() failed");
 	free(q);
 }
