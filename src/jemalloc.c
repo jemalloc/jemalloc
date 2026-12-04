@@ -1738,12 +1738,64 @@ label_oom:
 	return NULL;
 }
 
+/*
+ * Small -> small realloc: in place within a size class, otherwise through the
+ * malloc and free fast paths.  Returns false, with nothing changed, if the
+ * caller must take the slow path.
+ */
+JEMALLOC_ALWAYS_INLINE bool
+irealloc_fastpath(void *ptr, size_t size, void **ret_out) {
+	assert(size != 0);
+	tsd_t           *tsd = tsd_get(false);
+	emap_alloc_ctx_t alloc_ctx;
+	if (unlikely(tsd == NULL || size > SC_LOOKUP_MAXCLASS
+	        || emap_alloc_ctx_try_lookup_fast(
+	            tsd, &arena_emap_global, ptr, &alloc_ctx)
+	        || !alloc_ctx.slab)) {
+		return false;
+	}
+	szind_t ind;
+	size_t  usize;
+	sz_size2index_usize_fastpath(size, &ind, &usize);
+	if (ind == alloc_ctx.szind) {
+		uint64_t allocated, alloc_threshold, deallocated,
+		    dalloc_threshold;
+		te_malloc_fastpath_ctx(tsd, &allocated, &alloc_threshold);
+		te_free_fastpath_ctx(tsd, &deallocated, &dalloc_threshold);
+		if (unlikely(allocated + usize >= alloc_threshold
+		        || deallocated + usize >= dalloc_threshold)) {
+			return false;
+		}
+		/*
+		 * Count in-place resize as an alloc and a free, just as the
+		 * slow path does.
+		 */
+		thread_allocated_set(tsd, allocated + usize);
+		*tsd_thread_deallocatedp_get(tsd) = deallocated + usize;
+		*ret_out = ptr;
+		return true;
+	}
+	if (!imalloc_fastpath_core(size, ret_out, NULL)) {
+		return false;
+	}
+	size_t old_usize = sz_index2size(alloc_ctx.szind);
+	memcpy(*ret_out, ptr, usize < old_usize ? usize : old_usize);
+	if (cache_bin_nonfast_aligned(ptr)
+	    || !free_fastpath_tcache(tsd, ptr, &alloc_ctx, old_usize)) {
+		free_default(ptr);
+	}
+	return true;
+}
+
 JEMALLOC_EXPORT
 JEMALLOC_ALLOCATOR JEMALLOC_RESTRICT_RETURN void JEMALLOC_NOTHROW *
 JEMALLOC_ALLOC_SIZE(2) je_rallocx(void *ptr, size_t size, int flags) {
 	LOG("core.rallocx.entry", "ptr: %p, size: %zu, flags: %d", ptr, size,
 	    flags);
-	void *ret = do_rallocx(ptr, size, flags, false);
+	void *ret;
+	if (flags != 0 || !irealloc_fastpath(ptr, size, &ret)) {
+		ret = do_rallocx(ptr, size, flags, false);
+	}
 	LOG("core.rallocx.exit", "result: %p", ret);
 	return ret;
 }
@@ -1789,19 +1841,13 @@ do_realloc_nonnull_zero(void *ptr) {
 	}
 }
 
-JEMALLOC_EXPORT
-JEMALLOC_ALLOCATOR JEMALLOC_RESTRICT_RETURN void JEMALLOC_NOTHROW *
-JEMALLOC_ALLOC_SIZE(2) je_realloc(void *ptr, size_t size) {
-	LOG("core.realloc.entry", "ptr: %p, size: %zu\n", ptr, size);
-
+JEMALLOC_NOINLINE
+static void *
+realloc_default(void *ptr, size_t size) {
 	if (likely(ptr != NULL && size != 0)) {
-		void *ret = do_rallocx(ptr, size, 0, true);
-		LOG("core.realloc.exit", "result: %p", ret);
-		return ret;
+		return do_rallocx(ptr, size, 0, true);
 	} else if (ptr != NULL && size == 0) {
-		void *ret = do_realloc_nonnull_zero(ptr);
-		LOG("core.realloc.exit", "result: %p", ret);
-		return ret;
+		return do_realloc_nonnull_zero(ptr);
 	} else {
 		/* realloc(NULL, size) is equivalent to malloc(size). */
 		void *ret;
@@ -1822,9 +1868,22 @@ JEMALLOC_ALLOC_SIZE(2) je_realloc(void *ptr, size_t size) {
 		dopts.item_size = size;
 
 		imalloc(&sopts, &dopts);
-		LOG("core.realloc.exit", "result: %p", ret);
 		return ret;
 	}
+}
+
+JEMALLOC_EXPORT
+JEMALLOC_ALLOCATOR JEMALLOC_RESTRICT_RETURN void JEMALLOC_NOTHROW *
+JEMALLOC_ALLOC_SIZE(2) je_realloc(void *ptr, size_t size) {
+	LOG("core.realloc.entry", "ptr: %p, size: %zu\n", ptr, size);
+
+	void *ret;
+	if (unlikely(ptr == NULL || size == 0)
+	    || !irealloc_fastpath(ptr, size, &ret)) {
+		ret = realloc_default(ptr, size);
+	}
+	LOG("core.realloc.exit", "result: %p", ret);
+	return ret;
 }
 
 JEMALLOC_ALWAYS_INLINE size_t
