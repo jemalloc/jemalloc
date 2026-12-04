@@ -96,11 +96,46 @@ TEST_BEGIN(test_profile_small_reallocations_same_size_class) {
 }
 TEST_END
 
+static uint64_t
+sample_wait_far(tsd_t *tsd) {
+	(void)tsd;
+	return (uint64_t)1 << 30;
+}
+
+TEST_BEGIN(test_profile_small_reallocations_sample_change) {
+	test_skip_if(!config_prof);
+
+	tsd_t *tsd = tsd_fetch();
+	uint64_t (*old_wait)(tsd_t *) = prof_sample_te_handler.new_event_wait;
+	void *sampled = malloc(64);
+	assert_small_allocation_sampled(sampled, 64);
+
+	/* With no sample due, a same-class realloc retires the sample. */
+	prof_sample_te_handler.new_event_wait = &sample_wait_far;
+	tsd_te_init(tsd);
+	void *unsampled = malloc(8);
+	sampled = realloc(sampled, 60);
+	prof_info_t prof_info;
+	prof_info_get(tsd, sampled, NULL, &prof_info);
+	expect_ptr_eq(prof_info.alloc_tctx, PROF_TCTX_SENTINEL,
+	    "Same-class realloc should retire the sample");
+
+	/* With a sample due, a same-class realloc is sampled. */
+	prof_sample_te_handler.new_event_wait = old_wait;
+	tsd_te_init(tsd);
+	unsampled = realloc(unsampled, 7);
+	assert_small_allocation_sampled(unsampled, 8);
+	free(sampled);
+	free(unsampled);
+}
+TEST_END
+
 int
 main(void) {
 	return test(test_profile_small_allocations,
 	    test_profile_small_allocations_sdallocx,
 	    test_profile_small_reallocations_growing,
 	    test_profile_small_reallocations_shrinking,
-	    test_profile_small_reallocations_same_size_class);
+	    test_profile_small_reallocations_same_size_class,
+	    test_profile_small_reallocations_sample_change);
 }

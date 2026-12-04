@@ -2982,6 +2982,7 @@ sub RemoveUninterestingFrames {
                       'pvalloc',
                       '@JEMALLOC_PREFIX@valloc',
                       '@JEMALLOC_PREFIX@realloc',
+                      'realloc_default',
                       '@JEMALLOC_PREFIX@mallocx',
                       'irallocx_prof',
                       'void *irallocx_prof',
