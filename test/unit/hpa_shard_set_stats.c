@@ -695,6 +695,8 @@ TEST_BEGIN(test_merged_is_arenas_plus_sets) {
 	 * resident bytes.
 	 */
 	size_t sets_ndirty = 0, mapped = 0;
+	/* HPA central's unused address space is retained by no arena. */
+	size_t retained = arena_hpa_eden_len_get();
 	for (unsigned p = narenas; p < nparts; p++) {
 		malloc_snprintf(
 		    name, sizeof(name), "%s.hpa_shard.ndirty", parts[p]);
@@ -704,6 +706,10 @@ TEST_BEGIN(test_merged_is_arenas_plus_sets) {
 		    name, sizeof(name), "%s.hpa_shard.nactive", parts[p]);
 		size_t touched = read_size(name) + ndirty;
 		mapped += touched << LG_PAGE;
+		malloc_snprintf(
+		    name, sizeof(name), "%s.hpa_shard.npageslabs", parts[p]);
+		retained += (read_size(name) * HUGEPAGE_PAGES - touched)
+		    << LG_PAGE;
 		malloc_snprintf(
 		    name, sizeof(name), "%s.hpa_sec_bytes", parts[p]);
 		sets_ndirty += read_size(name) >> LG_PAGE;
@@ -719,6 +725,8 @@ TEST_BEGIN(test_merged_is_arenas_plus_sets) {
 		resident += read_size(name);
 		malloc_snprintf(name, sizeof(name), "%s.mapped", parts[a]);
 		mapped += read_size(name);
+		malloc_snprintf(name, sizeof(name), "%s.retained", parts[a]);
+		retained += read_size(name);
 	}
 	malloc_snprintf(name, sizeof(name), "%s.pactive", merged);
 	expect_zu_eq(read_size(name), pactive, "merged pactive");
@@ -734,6 +742,10 @@ TEST_BEGIN(test_merged_is_arenas_plus_sets) {
 	expect_zu_eq(read_size(name), mapped, "merged mapped");
 	expect_zu_eq(read_size("stats.mapped"), mapped,
 	    "stats.mapped should be the merged arena's");
+	malloc_snprintf(name, sizeof(name), "%s.retained", merged);
+	expect_zu_eq(read_size(name), retained, "merged retained");
+	expect_zu_eq(read_size("stats.retained"), retained,
+	    "stats.retained should be the merged arena's");
 
 	/* The merged HPA mutexes: counts add up, maxima take the largest. */
 	for (size_t m = 0; m < ARRAY_COUNT(mutexes); m++) {
