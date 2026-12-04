@@ -824,6 +824,39 @@ TEST_BEGIN(test_mutexes_reset) {
 }
 TEST_END
 
+/*
+ * A shard created after the last refresh reads as not created, with zeroes,
+ * until the next refresh.  Runs last: it creates shard 1 of set 1, which the
+ * other tests expect not to exist.
+ */
+TEST_BEGIN(test_shard_created_after_refresh) {
+	test_skip_if(!config_stats);
+	test_skip_if(!hpa_supported());
+	test_skip_if(!sets_as_configured());
+
+	sets_setup();
+	assert_ptr_null(slot_shard(1, 1), "shard 1 of set 1 should not exist");
+	epoch_advance();
+	test_hpa_shard_alloc(test_hpa_shard_sets_shard(1, 1), PAGE);
+
+	char prefix[96], name[128];
+	shard_prefix(prefix, sizeof(prefix), 1, 1);
+	malloc_snprintf(name, sizeof(name), "%s.hpa_shard.npageslabs", prefix);
+	bool initialized = true;
+	expect_d_eq(slot_initialized(slot_lookup_by_name, 1, 1, &initialized),
+	    0, "Unexpected mallctl() failure");
+	expect_false(initialized, "the shard was not created at the refresh");
+	expect_zu_eq(
+	    read_size(name), 0, "no statistics before the next refresh");
+
+	epoch_advance();
+	expect_d_eq(slot_initialized(slot_lookup_by_name, 1, 1, &initialized),
+	    0, "Unexpected mallctl() failure");
+	expect_true(initialized, "the shard was created at the refresh");
+	expect_zu_eq(read_size(name), 1, "the shard should hold one pageslab");
+}
+TEST_END
+
 int
 main(void) {
 	/*
@@ -835,5 +868,5 @@ main(void) {
 	}
 	return test_no_reentrancy(test_layout, test_shard_leaves,
 	    test_set_leaves, test_merged_is_arenas_plus_sets,
-	    test_mutexes_reset);
+	    test_mutexes_reset, test_shard_created_after_refresh);
 }

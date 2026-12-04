@@ -54,6 +54,9 @@ struct hpa_shard_set_s {
 	/*
 	 * nshards shard pointers, allocated from the base at boot.  Each starts
 	 * NULL; its shard is created when it is first picked.
+	 *
+	 * In stats builds, each created shard is the first member of a
+	 * ctl_hpa_shard_container_t, and ctl relies on this to find its record.
 	 */
 	atomic_p_t *shards;
 	hpa_shard_sets_t *sets;

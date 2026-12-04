@@ -1615,33 +1615,23 @@ ctl_background_thread_stats_read(tsdn_t *tsdn) {
 
 /*
  * Records the global HPA shard sets, if booted, in the shape they were booted
- * with: a record per set and one per shard, created or not, so that
- * refreshing them allocates nothing.  Returns true on OOM.
+ * with.  Shard records are allocated with their live shards, so refreshing
+ * them allocates nothing.  Returns true on OOM.
  */
 static bool
 ctl_hpa_shard_sets_init(tsdn_t *tsdn, const hpa_shard_sets_t *sets) {
 	if (ctl_stats->hpa_shard_sets != NULL || sets->nsets == 0) {
 		return false;
 	}
-	size_t nslots = 0;
-	for (unsigned i = 0; i < sets->nsets; i++) {
-		nslots += sets->sets[i].nshards;
-	}
-	/* The records of the sets, followed by those of their shards. */
 	ctl_hpa_shard_set_t *csets = (ctl_hpa_shard_set_t *)base_alloc(tsdn,
-	    b0get(),
-	    sets->nsets * sizeof(ctl_hpa_shard_set_t)
-	        + nslots * sizeof(ctl_hpa_shard_t),
-	    QUANTUM);
+	    b0get(), sets->nsets * sizeof(ctl_hpa_shard_set_t), QUANTUM);
 	if (csets == NULL) {
 		return true;
 	}
-	ctl_hpa_shard_t *slots = (ctl_hpa_shard_t *)&csets[sets->nsets];
 	for (unsigned i = 0; i < sets->nsets; i++) {
 		csets[i].size_max = sets->sets[i].size_max;
 		csets[i].nshards = sets->sets[i].nshards;
-		csets[i].shards = slots;
-		slots += sets->sets[i].nshards;
+		csets[i].shards = sets->sets[i].shards;
 	}
 	ctl_stats->hpa_shard_sets = csets;
 	ctl_stats->nhpa_shard_sets = sets->nsets;
@@ -1660,16 +1650,17 @@ ctl_hpa_stats_accum(ctl_hpa_stats_t *dst, ctl_hpa_stats_t *src) {
 /*
  * Reads shard j of shard_set into its record, and adds it to the total of cset,
  * the shard set's record.  A shard that has not been created is skipped:
- * created shards are never destroyed, so its record has never been written and
- * still reads as zeroes, as ctl_hpa_shard_sets_init() allocated it.
+ * created shards are never destroyed, so every existing record remains valid.
  */
 static void
 ctl_hpa_shard_refresh(tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned j,
     ctl_hpa_shard_set_t *cset) {
-	if (atomic_load_p(&shard_set->shards[j], ATOMIC_ACQUIRE) == NULL) {
+	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
+	    &shard_set->shards[j], ATOMIC_ACQUIRE);
+	if (shard == NULL) {
 		return;
 	}
-	ctl_hpa_shard_t *cshard = &cset->shards[j];
+	ctl_hpa_shard_t *cshard = ctl_hpa_shard_record(shard);
 	memset(&cshard->stats, 0, sizeof(cshard->stats));
 	cshard->initialized = !hpa_shard_set_shard_stats_merge(tsdn, shard_set,
 	    j, &cshard->stats.hpastats, cshard->stats.mutex_prof_data);
@@ -1727,9 +1718,12 @@ ctl_hpa_shard_set(size_t i) {
 /* Shard j of set i, whose statistics are zeroes if not created yet. */
 static ctl_hpa_shard_t *
 ctl_hpa_shard(size_t i, size_t j) {
+	static ctl_hpa_shard_t empty;
 	ctl_hpa_shard_set_t *cset = ctl_hpa_shard_set(i);
 	assert(j < cset->nshards);
-	return &cset->shards[j];
+	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
+	    &cset->shards[j], ATOMIC_ACQUIRE);
+	return shard == NULL ? &empty : ctl_hpa_shard_record(shard);
 }
 
 static void

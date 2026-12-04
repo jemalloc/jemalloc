@@ -1,5 +1,6 @@
 #include "jemalloc/internal/jemalloc_preamble.h"
 
+#include "jemalloc/internal/ctl.h"
 #include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa_shard_set.h"
 
@@ -154,8 +155,8 @@ hpa_shard_get_or_create(
 	    &shard_set->shards[idx], ATOMIC_RELAXED);
 	if (shard == NULL) {
 		hpa_shard_sets_t *sets = shard_set->sets;
-		shard = (hpa_shard_t *)base_alloc(tsdn, sets->base,
-		    sizeof(hpa_shard_t), CACHELINE);
+		shard = (hpa_shard_t *)base_alloc(
+		    tsdn, sets->base, ctl_hpa_shard_alloc_size(), CACHELINE);
 		if (shard == NULL || hpa_shard_init(tsdn, shard, sets->central,
 		        sets->emap, sets->base, sets->edata_cache, idx,
 		        &shard_set->opts, &shard_set->sec_opts)) {
