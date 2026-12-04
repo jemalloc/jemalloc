@@ -1376,7 +1376,15 @@ ctl_arena_stats_sdmerge(
 	} else {
 		assert(ctl_arena->nthreads == 0);
 		assert(ctl_arena->pactive == 0);
-		assert(ctl_arena->pdirty == 0);
+		/*
+		 * HPA pageslabs are drained by arena_destroy(), just after this
+		 * snapshot.  The PAC caches have already been purged, so any dirty
+		 * pages that remain must belong to the HPA shard.
+		 */
+		assert(!config_stats
+		    || ctl_arena->pdirty
+		        == ctl_arena->astats->hpastats.psset_stats.merged
+		            .ndirty);
 		assert(ctl_arena->pmuzzy == 0);
 	}
 
