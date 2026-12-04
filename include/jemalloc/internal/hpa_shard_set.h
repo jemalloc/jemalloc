@@ -129,14 +129,11 @@ bool hpa_shard_sets_boot(tsdn_t *tsdn, hpa_shard_sets_t *sets, base_t *base,
 hpa_shard_set_t *hpa_shard_sets_lookup(hpa_shard_sets_t *sets, size_t usize);
 
 /*
- * Returns shard affinity % nshards of the set, creating it if it has not
- * been created yet; NULL if that fails.  affinity is a caller-chosen key
- * that keeps related requests on the same shard, such as the requesting
- * arena's index.  As with arena_choose(), the inline part returns a shard
- * already created and leaves creating one to hpa_shard_choose_hard().
+ * Return shards[idx], creating it if needed; NULL on failure.
+ * hpa_shard_choose() maps the caller's affinity to idx.
  */
-hpa_shard_t *hpa_shard_choose_hard(
-    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity);
+hpa_shard_t *hpa_shard_get_or_create(
+    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned idx);
 
 JEMALLOC_ALWAYS_INLINE hpa_shard_t *
 hpa_shard_choose(tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity) {
@@ -145,10 +142,10 @@ hpa_shard_choose(tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity) {
 	unsigned     idx = affinity % shard_set->nshards;
 	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
 	    &shard_set->shards[idx], ATOMIC_ACQUIRE);
-	if (shard != NULL) {
+	if (likely(shard != NULL)) {
 		return shard;
 	}
-	return hpa_shard_choose_hard(tsdn, shard_set, affinity);
+	return hpa_shard_get_or_create(tsdn, shard_set, idx);
 }
 
 /*

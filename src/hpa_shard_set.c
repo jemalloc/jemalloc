@@ -146,11 +146,9 @@ hpa_shard_sets_boot(tsdn_t *tsdn, hpa_shard_sets_t *sets, base_t *base,
 }
 
 hpa_shard_t *
-hpa_shard_choose_hard(
-    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity) {
-	assert(shard_set->nshards > 0);
-
-	unsigned idx = affinity % shard_set->nshards;
+hpa_shard_get_or_create(
+    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned idx) {
+	assert(idx < shard_set->nshards);
 	malloc_mutex_lock(tsdn, &shard_set->init_mtx);
 	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
 	    &shard_set->shards[idx], ATOMIC_RELAXED);
