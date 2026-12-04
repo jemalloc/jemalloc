@@ -14,10 +14,10 @@
 
 /*
  * Maximum threshold on thread_(de)allocated_next_event_fast, so that there is
- * no need to check overflow in malloc fast path. (The allocation size in malloc
- * fast path never exceeds SC_LOOKUP_MAXCLASS.)
+ * no need to check overflow in the fast paths. (The sizes on the fast paths
+ * never exceed SC_SMALL_MAXCLASS.)
  */
-#define TE_NEXT_EVENT_FAST_MAX (UINT64_MAX - SC_LOOKUP_MAXCLASS + 1U)
+#define TE_NEXT_EVENT_FAST_MAX (UINT64_MAX - SC_SMALL_MAXCLASS + 1U)
 
 /*
  * The max interval helps make sure that malloc stays on the fast path in the
