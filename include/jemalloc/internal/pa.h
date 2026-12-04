@@ -87,14 +87,10 @@ struct pa_shard_s {
 	atomic_b_t use_hpa;
 
 	/*
-	 * Whether the shard's own HPA shard was ever used; it stays false
-	 * for a shard on the global HPA shard sets.  If we never used it to
-	 * begin with, it wasn't initialized, and so we shouldn't try to
-	 * acquire its mutexes during fork.
+	 * The shard's own HPA shard, or NULL if it has none.  Arenas using
+	 * the global HPA shard sets do not allocate a shard of their own.
 	 */
-	bool ever_used_hpa;
-
-	hpa_shard_t hpa;
+	hpa_shard_t *hpa;
 
 	/* The source of edata_t objects. */
 	edata_cache_t edata_cache;
@@ -130,10 +126,11 @@ bool pa_shard_init(tsdn_t *tsdn, pa_shard_t *shard, pa_central_t *central,
     ssize_t dirty_decay_ms, ssize_t muzzy_decay_ms);
 
 /*
- * This isn't exposed to users; we allow late enablement of the HPA shard so
- * that we can boot without worrying about the HPA, then turn it on in a0.
+ * Allocates the shard's own HPA shard and turns the HPA on.  This isn't
+ * exposed to users; we allow late enablement of the HPA shard so that we can
+ * boot without worrying about the HPA, then turn it on in a0.
  */
-bool pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
+bool pa_shard_enable_own_hpa(tsdn_t *tsdn, pa_shard_t *shard,
     const hpa_shard_opts_t *hpa_opts, const sec_opts_t *hpa_sec_opts);
 
 /*
@@ -144,8 +141,8 @@ bool pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
 bool pa_shard_on_hpa_sets(pa_shard_t *shard);
 
 /*
- * Like pa_shard_enable_hpa(), but for a shard on the global HPA shard sets,
- * which allocates from them instead of from a shard of its own.
+ * Like pa_shard_enable_own_hpa(), but for a shard on the global HPA shard
+ * sets, which allocates from them instead of from a shard of its own.
  */
 void pa_shard_enable_hpa_sets(pa_shard_t *shard);
 

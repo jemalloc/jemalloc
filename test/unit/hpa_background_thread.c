@@ -32,10 +32,10 @@ TEST_BEGIN(test_hpa_background_thread_a0_initialized) {
 	    "Arena 0 should be on the HPA shard sets if they are on");
 	expect_true(atomic_load_b(&a0->pa_shard.use_hpa, ATOMIC_RELAXED),
 	    "Arena 0 should use the HPA");
-	expect_b_eq(a0->pa_shard.ever_used_hpa, !on_sets,
+	expect_b_eq(a0->pa_shard.hpa != NULL, !on_sets,
 	    "Arena 0 should have an HPA shard of its own unless on the sets");
 	if (!on_sets) {
-		bool deferral_allowed = a0->pa_shard.hpa.opts.deferral_allowed;
+		bool deferral_allowed = a0->pa_shard.hpa->opts.deferral_allowed;
 		expect_true(deferral_allowed,
 		    "Should have deferral_allowed option enabled for arena #0");
 	}

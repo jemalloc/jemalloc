@@ -243,7 +243,7 @@ initialize_pa_infrastructure(int num_shards) {
 			sec_opts.nshards = 0;
 		}
 
-		if (pa_shard_enable_hpa(tsd_tsdn(tsd_fetch()),
+		if (pa_shard_enable_own_hpa(tsd_tsdn(tsd_fetch()),
 		        &g_shard_infra[i].pa_shard, &hpa_opts, &sec_opts)) {
 			fprintf(
 			    stderr, "Failed to enable HPA on shard %d\n", i);
@@ -356,13 +356,13 @@ collect_hpa_stats(int shard_id, hpa_shard_stats_t *hpa_stats_out) {
 	memset(hpa_stats_out, 0, sizeof(hpa_shard_stats_t));
 
 	/* Check if this shard has HPA enabled */
-	if (!g_shard_infra[shard_id].pa_shard.ever_used_hpa) {
+	if (g_shard_infra[shard_id].pa_shard.hpa == NULL) {
 		return;
 	}
 
 	/* Merge HPA statistics from the shard */
 	hpa_shard_stats_merge(
-	    tsdn, &g_shard_infra[shard_id].pa_shard.hpa, hpa_stats_out);
+	    tsdn, g_shard_infra[shard_id].pa_shard.hpa, hpa_stats_out);
 }
 
 static void

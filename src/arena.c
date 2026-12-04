@@ -1609,8 +1609,8 @@ arena_new(tsdn_t *tsdn, unsigned ind, const arena_config_t *config) {
 	    && !use_hpa_sets) {
 		hpa_shard_opts_t hpa_shard_opts = opt_hpa_opts;
 		hpa_shard_opts.deferral_allowed = background_thread_enabled();
-		if (pa_shard_enable_hpa(tsdn, &arena->pa_shard, &hpa_shard_opts,
-		        &opt_hpa_sec_opts)) {
+		if (pa_shard_enable_own_hpa(tsdn, &arena->pa_shard,
+		        &hpa_shard_opts, &opt_hpa_sec_opts)) {
 			goto label_error;
 		}
 	}
@@ -1695,7 +1695,7 @@ arena_hpa_boot(tsdn_t *tsdn, bool use_hpa_shard_sets) {
 	hpa_shard_opts_t hpa_shard_opts = opt_hpa_opts;
 	hpa_shard_opts.deferral_allowed = background_thread_enabled();
 	if (!use_hpa_shard_sets) {
-		return pa_shard_enable_hpa(
+		return pa_shard_enable_own_hpa(
 		    tsdn, &a0->pa_shard, &hpa_shard_opts, &opt_hpa_sec_opts);
 	}
 	/*

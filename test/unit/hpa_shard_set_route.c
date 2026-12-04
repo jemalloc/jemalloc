@@ -67,7 +67,7 @@ TEST_BEGIN(test_boot) {
 	    "arena 0 should allocate from the sets");
 	expect_true(atomic_load_b(&a0->pa_shard.use_hpa, ATOMIC_RELAXED),
 	    "arena 0 should use the HPA");
-	expect_false(a0->pa_shard.ever_used_hpa,
+	expect_ptr_null(a0->pa_shard.hpa,
 	    "arena 0 should have no HPA shard of its own");
 }
 TEST_END
@@ -97,7 +97,7 @@ TEST_BEGIN(test_automatic_arenas) {
 			    sizes[s]);
 			arena_t *arena = arena_get(
 			    tsd_tsdn(tsd_fetch()), i, false);
-			expect_ptr_ne(owner, &arena->pa_shard.hpa,
+			expect_ptr_null(arena->pa_shard.hpa,
 			    "arena %u should not use a shard of its own", i);
 			dallocx(p, MALLOCX_TCACHE_NONE);
 		}
@@ -115,12 +115,12 @@ TEST_BEGIN(test_manual_arena) {
 	arena_t *arena = arena_get(tsd_tsdn(tsd_fetch()), ind, false);
 	expect_false(pa_shard_on_hpa_sets(&arena->pa_shard),
 	    "a manual arena should not use the sets");
-	expect_true(arena->pa_shard.ever_used_hpa,
+	expect_ptr_not_null(arena->pa_shard.hpa,
 	    "a manual arena should have an HPA shard of its own");
 
 	void *p = mallocx(64, MALLOCX_ARENA(ind) | MALLOCX_TCACHE_NONE);
 	expect_ptr_not_null(p, "Unexpected mallocx() failure");
-	expect_ptr_eq(owner_of(p), &arena->pa_shard.hpa,
+	expect_ptr_eq(owner_of(p), arena->pa_shard.hpa,
 	    "a manual arena should allocate from its own shard");
 	dallocx(p, MALLOCX_TCACHE_NONE);
 }

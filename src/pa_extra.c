@@ -18,16 +18,16 @@ pa_shard_prefork0(tsdn_t *tsdn, pa_shard_t *shard) {
 void
 pa_shard_prefork2(tsdn_t *tsdn, pa_shard_t *shard) {
 	sec_prefork2(tsdn, &shard->pac.sec);
-	if (shard->ever_used_hpa) {
-		hpa_shard_prefork2(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_prefork2(tsdn, shard->hpa);
 	}
 }
 
 void
 pa_shard_prefork3(tsdn_t *tsdn, pa_shard_t *shard) {
 	malloc_mutex_prefork(tsdn, &shard->pac.grow_mtx);
-	if (shard->ever_used_hpa) {
-		hpa_shard_prefork3(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_prefork3(tsdn, shard->hpa);
 	}
 }
 
@@ -37,8 +37,8 @@ pa_shard_prefork4(tsdn_t *tsdn, pa_shard_t *shard) {
 	ecache_prefork(tsdn, &shard->pac.ecache_muzzy);
 	ecache_prefork(tsdn, &shard->pac.ecache_retained);
 	ecache_prefork(tsdn, &shard->pac.ecache_pinned);
-	if (shard->ever_used_hpa) {
-		hpa_shard_prefork4(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_prefork4(tsdn, shard->hpa);
 	}
 }
 
@@ -58,8 +58,8 @@ pa_shard_postfork_parent(tsdn_t *tsdn, pa_shard_t *shard) {
 	sec_postfork_parent(tsdn, &shard->pac.sec);
 	malloc_mutex_postfork_parent(tsdn, &shard->pac.decay_dirty.mtx);
 	malloc_mutex_postfork_parent(tsdn, &shard->pac.decay_muzzy.mtx);
-	if (shard->ever_used_hpa) {
-		hpa_shard_postfork_parent(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_postfork_parent(tsdn, shard->hpa);
 	}
 }
 
@@ -74,8 +74,8 @@ pa_shard_postfork_child(tsdn_t *tsdn, pa_shard_t *shard) {
 	sec_postfork_child(tsdn, &shard->pac.sec);
 	malloc_mutex_postfork_child(tsdn, &shard->pac.decay_dirty.mtx);
 	malloc_mutex_postfork_child(tsdn, &shard->pac.decay_muzzy.mtx);
-	if (shard->ever_used_hpa) {
-		hpa_shard_postfork_child(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_postfork_child(tsdn, shard->hpa);
 	}
 }
 
@@ -97,8 +97,8 @@ sec_dirty_npages_get(const sec_stats_t *stats) {
 static size_t
 pa_shard_ndirty_no_sec(const pa_shard_t *shard) {
 	size_t ndirty = ecache_npages_get(&shard->pac.ecache_dirty);
-	if (shard->ever_used_hpa) {
-		ndirty += psset_ndirty(&shard->hpa.psset);
+	if (shard->hpa != NULL) {
+		ndirty += psset_ndirty(&shard->hpa->psset);
 	}
 	return ndirty;
 }
@@ -107,8 +107,8 @@ static size_t
 pa_shard_ndirty(const pa_shard_t *shard) {
 	sec_stats_t sec_stats = {0};
 	sec_stats_merge(TSDN_NULL, &shard->pac.sec, &sec_stats);
-	if (shard->ever_used_hpa) {
-		sec_stats_merge(TSDN_NULL, &shard->hpa.sec, &sec_stats);
+	if (shard->hpa != NULL) {
+		sec_stats_merge(TSDN_NULL, &shard->hpa->sec, &sec_stats);
 	}
 	return pa_shard_ndirty_no_sec(shard) + sec_dirty_npages_get(&sec_stats);
 }
@@ -151,9 +151,9 @@ pa_shard_stats_merge(tsdn_t *tsdn, pa_shard_t *shard,
 	resident_pgs += pa_shard_ndirty_no_sec(shard);
 	resident_pgs += ecache_npages_get(&shard->pac.ecache_pinned);
 	resident_pgs += pac_sec_stats.bytes >> LG_PAGE;
-	if (shard->ever_used_hpa) {
+	if (shard->hpa != NULL) {
 		sec_stats_t hpa_sec_stats = {0};
-		sec_stats_merge(tsdn, &shard->hpa.sec, &hpa_sec_stats);
+		sec_stats_merge(tsdn, &shard->hpa->sec, &hpa_sec_stats);
 		resident_pgs += hpa_sec_stats.bytes >> LG_PAGE;
 	}
 	*resident += (resident_pgs << LG_PAGE);
@@ -223,8 +223,8 @@ pa_shard_stats_merge(tsdn_t *tsdn, pa_shard_t *shard,
 		estats_out[i].pinned_bytes = pinned_bytes;
 	}
 
-	if (shard->ever_used_hpa) {
-		hpa_shard_stats_merge(tsdn, &shard->hpa, hpa_stats_out);
+	if (shard->hpa != NULL) {
+		hpa_shard_stats_merge(tsdn, shard->hpa, hpa_stats_out);
 	}
 }
 
@@ -257,13 +257,13 @@ pa_shard_mtx_stats_read(tsdn_t *tsdn, pa_shard_t *shard,
 	sec_mutex_stats_read(tsdn, &shard->pac.sec,
 	    &mutex_prof_data[arena_prof_mutex_pac_sec]);
 
-	if (shard->ever_used_hpa) {
+	if (shard->hpa != NULL) {
 		pa_shard_mtx_stats_read_single(tsdn, mutex_prof_data,
-		    &shard->hpa.mtx, arena_prof_mutex_hpa_shard);
+		    &shard->hpa->mtx, arena_prof_mutex_hpa_shard);
 		pa_shard_mtx_stats_read_single(tsdn, mutex_prof_data,
-		    &shard->hpa.grow_mtx,
+		    &shard->hpa->grow_mtx,
 		    arena_prof_mutex_hpa_shard_grow);
-		sec_mutex_stats_read(tsdn, &shard->hpa.sec,
+		sec_mutex_stats_read(tsdn, &shard->hpa->sec,
 		    &mutex_prof_data[arena_prof_mutex_hpa_sec]);
 	}
 }

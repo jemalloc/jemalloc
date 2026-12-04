@@ -52,7 +52,7 @@ pa_shard_init(tsdn_t *tsdn, pa_shard_t *shard, pa_central_t *central,
 
 	shard->ind = ind;
 
-	shard->ever_used_hpa = false;
+	shard->hpa = NULL;
 	atomic_store_b(&shard->use_hpa, false, ATOMIC_RELAXED);
 
 	atomic_store_zu(&shard->nactive, 0, ATOMIC_RELAXED);
@@ -69,14 +69,17 @@ pa_shard_init(tsdn_t *tsdn, pa_shard_t *shard, pa_central_t *central,
 }
 
 bool
-pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
+pa_shard_enable_own_hpa(tsdn_t *tsdn, pa_shard_t *shard,
     const hpa_shard_opts_t *hpa_opts, const sec_opts_t *hpa_sec_opts) {
-	if (hpa_shard_init(tsdn, &shard->hpa, &shard->central->hpa,
+	assert(shard->hpa == NULL);
+	hpa_shard_t *hpa = (hpa_shard_t *)base_alloc(
+	    tsdn, shard->base, sizeof(hpa_shard_t), CACHELINE);
+	if (hpa == NULL || hpa_shard_init(tsdn, hpa, &shard->central->hpa,
 	        shard->emap, shard->base, &shard->edata_cache, shard->ind,
 	        hpa_opts, hpa_sec_opts)) {
 		return true;
 	}
-	shard->ever_used_hpa = true;
+	shard->hpa = hpa;
 	/*
 	 * ATOMIC_RELEASE: hpa must be initialized before use_hpa is seen on,
 	 * as for arena 0 without the HPA shard sets, enabled while other
@@ -89,10 +92,10 @@ pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
 
 /*
  * The non-atomic hpa_shard_sets_global.initialized is safe to read: every
- * caller either sees use_hpa on first (pa_alloc(), pa_shard_uses_own_hpa()),
- * whose ATOMIC_ACQUIRE pairs with the ATOMIC_RELEASE store that turned it on
- * after the boot; or creates an arena after the boot (arena_new(), except for
- * arena 0, created before it by the booting thread); or follows HPA work on
+ * caller either sees use_hpa on first (pa_alloc()), whose ATOMIC_ACQUIRE
+ * pairs with the ATOMIC_RELEASE store that turned it on after the boot; or
+ * creates an arena after the boot (arena_new(), pa_shard_enable_hpa_sets(),
+ * except for arena 0, set up by the booting thread); or follows HPA work on
  * an extent whose allocation saw use_hpa on (pa_shard_handle_deferred_work()).
  */
 bool
@@ -104,12 +107,12 @@ pa_shard_on_hpa_sets(pa_shard_t *shard) {
 void
 pa_shard_enable_hpa_sets(pa_shard_t *shard) {
 	assert(pa_shard_on_hpa_sets(shard));
-	assert(!shard->ever_used_hpa);
+	assert(shard->hpa == NULL);
 	/*
 	 * ATOMIC_RELEASE: the sets must be booted before use_hpa is seen on.
 	 * Else a thread allocating from arena 0 before malloc_init is done
-	 * could see use_hpa but not the booted sets, and wrongly use arena 0's
-	 * own HPA shard, which is never initialized.
+	 * could see use_hpa on and route through sets it sees only partly
+	 * booted.
 	 */
 	atomic_store_b(&shard->use_hpa, true, ATOMIC_RELEASE);
 }
@@ -117,8 +120,8 @@ pa_shard_enable_hpa_sets(pa_shard_t *shard) {
 void
 pa_shard_disable_hpa(tsdn_t *tsdn, pa_shard_t *shard) {
 	atomic_store_b(&shard->use_hpa, false, ATOMIC_RELAXED);
-	if (shard->ever_used_hpa) {
-		hpa_shard_disable(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_disable(tsdn, shard->hpa);
 	}
 }
 
@@ -132,7 +135,7 @@ pa_deferred_work_t
 pa_shard_flush(tsdn_t *tsdn, pa_shard_t *shard, bool all) {
 	pa_deferred_work_t deferred_work_generated = 0;
 	pac_sec_flush(tsdn, &shard->pac);
-	if (shard->ever_used_hpa && hpa_shard_flush(tsdn, &shard->hpa)) {
+	if (shard->hpa != NULL && hpa_shard_flush(tsdn, shard->hpa)) {
 		deferred_work_generated |= PA_DEFERRED_WORK_HPA;
 	}
 	if (all) {
@@ -156,15 +159,14 @@ pa_shard_uses_hpa(pa_shard_t *shard) {
 /* Whether the shard uses the HPA through its own hpa. */
 static bool
 pa_shard_uses_own_hpa(pa_shard_t *shard) {
-	return pa_shard_uses_hpa(shard) && shard->ever_used_hpa
-	    && !pa_shard_on_hpa_sets(shard);
+	return pa_shard_uses_hpa(shard) && shard->hpa != NULL;
 }
 
 void
 pa_shard_destroy(tsdn_t *tsdn, pa_shard_t *shard) {
 	pac_destroy(tsdn, &shard->pac);
-	if (shard->ever_used_hpa) {
-		hpa_shard_destroy(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_destroy(tsdn, shard->hpa);
 	}
 }
 
@@ -207,7 +209,7 @@ pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
 			hpa = hpa_route(
 			    tsdn, &hpa_shard_sets_global, usize, shard->ind);
 		} else {
-			hpa = &shard->hpa;
+			hpa = shard->hpa;
 		}
 		if (hpa != NULL) {
 			bool generated = false;
@@ -362,7 +364,7 @@ pa_shard_set_deferral_allowed(
     tsdn_t *tsdn, pa_shard_t *shard, bool deferral_allowed) {
 	if (pa_shard_uses_own_hpa(shard)) {
 		hpa_shard_set_deferral_allowed(
-		    tsdn, &shard->hpa, deferral_allowed);
+		    tsdn, shard->hpa, deferral_allowed);
 	}
 }
 
@@ -425,7 +427,7 @@ pa_shard_do_deferred_work(
 	 * only drive it (forced, uncapped) from here on the background thread.
 	 */
 	if (is_background_thread && pa_shard_uses_own_hpa(shard)) {
-		hpa_shard_do_deferred_work(tsdn, &shard->hpa);
+		hpa_shard_do_deferred_work(tsdn, shard->hpa);
 	}
 }
 
@@ -443,7 +445,7 @@ pa_shard_time_until_deferred_work(tsdn_t *tsdn, pa_shard_t *shard) {
 
 	if (pa_shard_uses_own_hpa(shard)) {
 		uint64_t hpa = hpa_time_until_deferred_work(
-		    tsdn, &shard->hpa);
+		    tsdn, shard->hpa);
 		if (hpa < time) {
 			time = hpa;
 		}

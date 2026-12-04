@@ -25,7 +25,7 @@ create_arena(bool pac_sec) {
 	unsigned ind = do_arena_create(-1, -1);
 	opt_hpa_sec_opts = saved_hpa;
 	opt_pac_sec_opts = saved_pac;
-	hpa_shard_t *hpa = &get_arena(ind)->pa_shard.hpa;
+	hpa_shard_t *hpa = get_arena(ind)->pa_shard.hpa;
 	hpa->opts.slab_max_alloc = extent_size;
 	hpa->opts.dirty_mult = FXP_INIT_INT(0);
 	hpa->opts.hugify_style = hpa_hugify_style_none;
@@ -52,7 +52,7 @@ snapshot(unsigned ind) {
 	pa_shard_t *shard = &get_arena(ind)->pa_shard;
 	sec_stats_t pac = {0}, hpa = {0};
 	sec_stats_merge(TSDN_NULL, &shard->pac.sec, &pac);
-	sec_stats_merge(TSDN_NULL, &shard->hpa.sec, &hpa);
+	sec_stats_merge(TSDN_NULL, &shard->hpa->sec, &hpa);
 	expect_zu_eq(pac.bytes_pinned + hpa.bytes_pinned, 0,
 	    "Test extents must be unpinned");
 	stats_snapshot_t result = {0};
@@ -62,7 +62,7 @@ snapshot(unsigned ind) {
 	result.pac_sec = pac.bytes;
 	expect_zu_eq(result.dirty,
 	    ((ecache_npages_get(&shard->pac.ecache_dirty)
-	         + psset_ndirty(&shard->hpa.psset))
+	         + psset_ndirty(&shard->hpa->psset))
 	        << LG_PAGE)
 	        + hpa.bytes + pac.bytes,
 	    "Dirty pages must include cached SEC extents");
@@ -101,7 +101,7 @@ flush_and_destroy(unsigned ind) {
 	    flushed.dirty, cached.dirty, "Flush must preserve dirty pages");
 	expect_same_resident(cached, flushed);
 	do_purge(ind);
-	hpa_shard_do_deferred_work(tsdn, &shard->hpa);
+	hpa_shard_do_deferred_work(tsdn, shard->hpa);
 	stats_snapshot_t purged = snapshot(ind);
 	expect_zu_eq(purged.dirty, 0, "Maintenance must purge dirty pages");
 	if (config_stats) {
