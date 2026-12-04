@@ -504,6 +504,56 @@ free_fastpath_nonfast_aligned(void *ptr, bool check_prof) {
 	return false;
 }
 
+/*
+ * Frees ptr, of size class alloc_ctx->szind, into the tcache.  Returns false,
+ * with nothing changed, if the free must take the slow path.
+ */
+JEMALLOC_ALWAYS_INLINE bool
+free_fastpath_tcache(
+    tsd_t *tsd, void *ptr, emap_alloc_ctx_t *alloc_ctx, size_t usize) {
+	uint64_t deallocated, threshold;
+	te_free_fastpath_ctx(tsd, &deallocated, &threshold);
+
+	uint64_t deallocated_after = deallocated + usize;
+	/*
+         * Check for events and tsd non-nominal (fast_threshold will be set to
+         * 0) in a single branch.  Note that this handles the uninitialized case
+         * as well (TSD init will be triggered on the non-fastpath).  Therefore
+         * anything depends on a functional TSD (e.g. the alloc_ctx sanity check
+         * below) needs to be after this branch.
+         */
+	if (unlikely(deallocated_after >= threshold)) {
+		return false;
+	}
+	assert(tsd_fast(tsd));
+	bool fail = maybe_check_alloc_ctx(tsd, ptr, alloc_ctx);
+	if (fail) {
+		/* See the comment in isfree. */
+		return true;
+	}
+
+	tcache_t    *tcache = tsd_tcachep_get(tsd);
+	assert(tcache == tcache_get(tsd));
+	assert(tcache != NULL);
+	cache_bin_t *bin = &tcache->bins[alloc_ctx->szind];
+	assert(bin != NULL);
+
+	/*
+         * If junking were enabled, this is where we would do it.  It's not
+         * though, since we ensured above that we're on the fast path.  Assert
+         * that to double-check.
+         */
+	assert(!opt_junk_free);
+
+	if (!cache_bin_dalloc_easy(bin, ptr)) {
+		return false;
+	}
+
+	*tsd_thread_deallocatedp_get(tsd) = deallocated_after;
+
+	return true;
+}
+
 /* Returns whether or not the free attempt was successful. */
 JEMALLOC_ALWAYS_INLINE
 bool
@@ -559,47 +609,7 @@ free_fastpath(void *ptr, size_t size, bool size_hint) {
          */
 	assert(alloc_ctx.slab);
 
-	uint64_t deallocated, threshold;
-	te_free_fastpath_ctx(tsd, &deallocated, &threshold);
-
-	uint64_t deallocated_after = deallocated + usize;
-	/*
-         * Check for events and tsd non-nominal (fast_threshold will be set to
-         * 0) in a single branch.  Note that this handles the uninitialized case
-         * as well (TSD init will be triggered on the non-fastpath).  Therefore
-         * anything depends on a functional TSD (e.g. the alloc_ctx sanity check
-         * below) needs to be after this branch.
-         */
-	if (unlikely(deallocated_after >= threshold)) {
-		return false;
-	}
-	assert(tsd_fast(tsd));
-	bool fail = maybe_check_alloc_ctx(tsd, ptr, &alloc_ctx);
-	if (fail) {
-		/* See the comment in isfree. */
-		return true;
-	}
-
-	tcache_t    *tcache = tsd_tcachep_get(tsd);
-	assert(tcache == tcache_get(tsd));
-	assert(tcache != NULL);
-	cache_bin_t *bin = &tcache->bins[alloc_ctx.szind];
-	assert(bin != NULL);
-
-	/*
-         * If junking were enabled, this is where we would do it.  It's not
-         * though, since we ensured above that we're on the fast path.  Assert
-         * that to double-check.
-         */
-	assert(!opt_junk_free);
-
-	if (!cache_bin_dalloc_easy(bin, ptr)) {
-		return false;
-	}
-
-	*tsd_thread_deallocatedp_get(tsd) = deallocated_after;
-
-	return true;
+	return free_fastpath_tcache(tsd, ptr, &alloc_ctx, usize);
 }
 
 JEMALLOC_ALWAYS_INLINE void JEMALLOC_NOTHROW
