@@ -1767,6 +1767,11 @@ arena_boot(sc_data_t *sc_data, base_t *base, bool hpa) {
 	    &arena_pa_central_global, base, hpa, &hpa_hooks_default);
 }
 
+size_t
+arena_hpa_eden_len_get(void) {
+	return hpa_central_eden_len_get(&arena_pa_central_global.hpa);
+}
+
 void
 arena_prefork0(tsdn_t *tsdn, arena_t *arena) {
 	pa_shard_prefork0(tsdn, &arena->pa_shard);
