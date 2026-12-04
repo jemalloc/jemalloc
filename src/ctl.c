@@ -1327,6 +1327,15 @@ ctl_arena_clear(ctl_arena_t *ctl_arena) {
 	}
 }
 
+/* Touched HPA pageslab pages are mapped, the rest retained, as in PAC. */
+static void
+ctl_hpa_pageslab_stats_accum(
+    arena_stats_t *astats, const hpa_shard_stats_t *hpastats) {
+	const psset_bin_stats_t *ps = &hpastats->psset_stats.merged;
+	size_t                   touched = ps->nactive + ps->ndirty;
+	astats->mapped += touched << LG_PAGE;
+}
+
 static void
 ctl_arena_stats_amerge(tsdn_t *tsdn, ctl_arena_t *ctl_arena, arena_t *arena) {
 	unsigned i;
@@ -1339,6 +1348,8 @@ ctl_arena_stats_amerge(tsdn_t *tsdn, ctl_arena_t *ctl_arena, arena_t *arena) {
 		    &ctl_arena->astats->astats, ctl_arena->astats->bstats,
 		    ctl_arena->astats->lstats, ctl_arena->astats->estats,
 		    &ctl_arena->astats->hpastats);
+		ctl_hpa_pageslab_stats_accum(
+		    &ctl_arena->astats->astats, &ctl_arena->astats->hpastats);
 
 		for (i = 0; i < SC_NBINS; i++) {
 			bin_stats_t *bstats =
@@ -1697,6 +1708,8 @@ ctl_hpa_shard_sets_refresh(tsdn_t *tsdn, ctl_arena_t *ctl_sarena) {
 		ctl_arena_stats_t *sastats = ctl_sarena->astats;
 		hpa_shard_stats_accum(
 		    &sastats->hpastats, &cset->stats.hpastats);
+		ctl_hpa_pageslab_stats_accum(
+		    &sastats->astats, &cset->stats.hpastats);
 #define OP(mtx)                                                                \
 	malloc_mutex_prof_merge(                                               \
 	    &sastats->astats.mutex_prof_data[arena_prof_mutex_##mtx],          \
