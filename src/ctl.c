@@ -152,6 +152,11 @@ CTL_PROTO(opt_hpa_sec_nshards)
 CTL_PROTO(opt_hpa_sec_max_alloc)
 CTL_PROTO(opt_hpa_sec_max_bytes)
 CTL_PROTO(opt_hpa_shard_sets)
+CTL_PROTO(hpa_nshard_sets)
+CTL_PROTO(hpa_shard_sets_i_size_min)
+CTL_PROTO(hpa_shard_sets_i_size_max)
+CTL_PROTO(hpa_shard_sets_i_nshards)
+INDEX_PROTO(hpa_shard_sets_i)
 CTL_PROTO(opt_experimental_pac_sec_nshards)
 CTL_PROTO(opt_experimental_pac_sec_max_alloc)
 CTL_PROTO(opt_experimental_pac_sec_max_bytes)
@@ -1153,6 +1158,18 @@ static const ctl_named_node_t experimental_node[] = {
     {NAME("prof_nmissed"), CTL(experimental_prof_nmissed)},
     {NAME("prof_bytes_missed"), CTL(experimental_prof_bytes_missed)}};
 
+static const ctl_named_node_t hpa_shard_sets_i_node[] = {
+    {NAME("size_min"), CTL(hpa_shard_sets_i_size_min)},
+    {NAME("size_max"), CTL(hpa_shard_sets_i_size_max)},
+    {NAME("nshards"), CTL(hpa_shard_sets_i_nshards)}};
+static const ctl_named_node_t super_hpa_shard_sets_i_node[] = {
+    {NAME(""), CHILD(named, hpa_shard_sets_i)}};
+static const ctl_indexed_node_t hpa_shard_sets_node[] = {
+    {INDEX(hpa_shard_sets_i)}};
+static const ctl_named_node_t hpa_node[] = {
+    {NAME("nshard_sets"), CTL(hpa_nshard_sets)},
+    {NAME("shard_sets"), CHILD(indexed, hpa_shard_sets)}};
+
 static const ctl_named_node_t root_node[] = {{NAME("version"), CTL(version)},
     {NAME("epoch"), CTL(epoch)},
     {NAME("background_thread"), CTL(background_thread)},
@@ -1160,7 +1177,7 @@ static const ctl_named_node_t root_node[] = {{NAME("version"), CTL(version)},
     {NAME("timer_scale"), CTL(timer_scale)},
     {NAME("thread"), CHILD(named, thread)},
     {NAME("config"), CHILD(named, config)}, {NAME("opt"), CHILD(named, opt)},
-    {NAME("tcache"), CHILD(named, tcache)},
+    {NAME("tcache"), CHILD(named, tcache)}, {NAME("hpa"), CHILD(named, hpa)},
     {NAME("arena"), CHILD(indexed, arena)},
     {NAME("arenas"), CHILD(named, arenas)}, {NAME("prof"), CHILD(named, prof)},
     {NAME("stats"), CHILD(named, stats)},
@@ -2606,6 +2623,22 @@ CTL_RO_NL_GEN(opt_hpa_sec_nshards, opt_hpa_sec_opts.nshards, size_t)
 CTL_RO_NL_GEN(opt_hpa_sec_max_alloc, opt_hpa_sec_opts.max_alloc, size_t)
 CTL_RO_NL_GEN(opt_hpa_sec_max_bytes, opt_hpa_sec_opts.max_bytes, size_t)
 CTL_RO_NL_GEN(opt_hpa_shard_sets, opt_hpa_shard_sets, bool)
+
+CTL_RO_NL_GEN(hpa_nshard_sets, hpa_shard_sets_global.nsets, unsigned)
+CTL_RO_NL_GEN(hpa_shard_sets_i_size_min,
+    mib[2] == 0 ? 1 : hpa_shard_sets_global.sets[mib[2] - 1].size_max + 1,
+    size_t)
+CTL_RO_NL_GEN(hpa_shard_sets_i_size_max,
+    hpa_shard_sets_global.sets[mib[2]].size_max, size_t)
+CTL_RO_NL_GEN(hpa_shard_sets_i_nshards,
+    hpa_shard_sets_global.sets[mib[2]].nshards, unsigned)
+
+static const ctl_named_node_t *
+hpa_shard_sets_i_index(
+    tsdn_t *tsdn, const size_t *mib, size_t miblen, size_t i) {
+	return i < hpa_shard_sets_global.nsets ? super_hpa_shard_sets_i_node
+	                                       : NULL;
+}
 CTL_RO_NL_GEN(opt_experimental_pac_sec_nshards,
     opt_pac_sec_opts.nshards, size_t)
 CTL_RO_NL_GEN(opt_experimental_pac_sec_max_alloc,

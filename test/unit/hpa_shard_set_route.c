@@ -61,14 +61,71 @@ TEST_BEGIN(test_boot) {
 	expect_u_eq(hpa_shard_sets_global.nsets, NSETS, "unexpected layout");
 	expect_u_eq(hpa_shard_sets_global.sets[0].nshards, 2, "set 0 shards");
 	expect_u_eq(hpa_shard_sets_global.sets[1].nshards, 8, "set 1 shards");
+	unsigned nsets;
+	size_t   len = sizeof(nsets);
+	expect_d_eq(mallctl("hpa.nshard_sets", &nsets, &len, NULL, 0), 0,
+	    "Topology must be available independently of statistics");
+	expect_u_eq(nsets, hpa_shard_sets_global.nsets, "Unexpected set count");
+	for (unsigned i = 0; i < nsets; i++) {
+		char   key[96];
+		size_t bound;
+		len = sizeof(bound);
+		malloc_snprintf(
+		    key, sizeof(key), "hpa.shard_sets.%u.size_min", i);
+		expect_d_eq(mallctl(key, &bound, &len, NULL, 0), 0, "%s", key);
+		expect_zu_eq(bound,
+		    i == 0 ? 1 : hpa_shard_sets_global.sets[i - 1].size_max + 1,
+		    "%s", key);
+		malloc_snprintf(
+		    key, sizeof(key), "hpa.shard_sets.%u.size_max", i);
+		expect_d_eq(mallctl(key, &bound, &len, NULL, 0), 0, "%s", key);
+		expect_zu_eq(
+		    bound, hpa_shard_sets_global.sets[i].size_max, "%s", key);
+		unsigned nshards;
+		len = sizeof(nshards);
+		malloc_snprintf(
+		    key, sizeof(key), "hpa.shard_sets.%u.nshards", i);
+		expect_d_eq(
+		    mallctl(key, &nshards, &len, NULL, 0), 0, "%s", key);
+		expect_u_eq(
+		    nshards, hpa_shard_sets_global.sets[i].nshards, "%s", key);
+	}
+	char key[96];
+	malloc_snprintf(key, sizeof(key), "hpa.shard_sets.%u.nshards", nsets);
+	expect_d_eq(mallctl(key, &nsets, &len, NULL, 0), ENOENT,
+	    "No topology beyond the last set");
+	/* By mib, varying the set's index, which must stay below nsets. */
+	size_t mib[4];
+	size_t miblen = sizeof(mib) / sizeof(mib[0]);
+	expect_d_eq(mallctlnametomib("hpa.shard_sets.0.nshards", mib, &miblen),
+	    0, "Unexpected mallctlnametomib() failure");
+	size_t indices[] = {0, 1, NSETS, SIZE_T_MAX};
+	for (size_t k = 0; k < sizeof(indices) / sizeof(indices[0]); k++) {
+		unsigned nshards;
+		len = sizeof(nshards);
+		mib[2] = indices[k];
+		int ret = mallctlbymib(mib, miblen, &nshards, &len, NULL, 0);
+		if (indices[k] >= NSETS) {
+			expect_d_eq(
+			    ret, ENOENT, "index %zu by mib", indices[k]);
+			continue;
+		}
+		expect_d_eq(ret, 0, "index %zu by mib", indices[k]);
+		expect_u_eq(nshards,
+		    hpa_shard_sets_global.sets[indices[k]].nshards,
+		    "index %zu by mib", indices[k]);
+	}
+	expect_d_eq(
+	    mallctl("hpa.nshard_sets", NULL, NULL, &nsets, sizeof(nsets)),
+	    EPERM, "The topology is read-only");
 
 	arena_t *a0 = arena_get(tsd_tsdn(tsd_fetch()), 0, false);
 	expect_true(pa_shard_on_hpa_sets(&a0->pa_shard),
 	    "arena 0 should allocate from the sets");
 	expect_true(atomic_load_b(&a0->pa_shard.use_hpa, ATOMIC_RELAXED),
 	    "arena 0 should use the HPA");
-	expect_ptr_null(a0->pa_shard.hpa,
-	    "arena 0 should have no HPA shard of its own");
+	expect_ptr_null(
+	    a0->pa_shard.hpa, "arena 0 should have no HPA shard of its own");
 }
 TEST_END
 
