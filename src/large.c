@@ -59,16 +59,11 @@ large_palloc(
 
 static bool
 large_ralloc_no_move_shrink(tsdn_t *tsdn, edata_t *edata, size_t usize) {
-	arena_t  *arena = arena_get_from_edata(edata);
-	ehooks_t *ehooks = arena_get_ehooks(arena);
-	size_t    old_size = edata_size_get(edata);
-	size_t    old_usize = edata_usize_get(edata);
+	arena_t *arena = arena_get_from_edata(edata);
+	size_t   old_size = edata_size_get(edata);
+	size_t   old_usize = edata_usize_get(edata);
 
 	assert(old_usize > usize);
-
-	if (ehooks_split_will_fail(ehooks)) {
-		return true;
-	}
 
 	bool deferred_work_generated = false;
 	bool err = pa_shrink(tsdn, &arena->pa_shard, edata, old_size,

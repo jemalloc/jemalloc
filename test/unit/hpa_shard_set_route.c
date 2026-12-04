@@ -139,6 +139,25 @@ TEST_BEGIN(test_beyond_the_sets) {
 }
 TEST_END
 
+TEST_BEGIN(test_resize) {
+	test_skip_if(!sets_booted() || opt_zero);
+	size_t usize = 2 * SC_LARGE_MINCLASS;
+	test_skip_if(usize > last_set_size_max());
+
+	/* In-place resizing goes to the shard that owns the pageslab. */
+	int   flags = MALLOCX_ARENA(0) | MALLOCX_TCACHE_NONE;
+	void *p = mallocx(usize, flags);
+	expect_ptr_not_null(p, "Unexpected mallocx() failure");
+	expect_ptr_eq(owner_of(p), routed_shard(usize, 0),
+	    "should come from the set serving usize");
+	expect_zu_eq(SC_LARGE_MINCLASS, xallocx(p, SC_LARGE_MINCLASS, 0, flags),
+	    "Shrink did not happen in place");
+	expect_zu_eq(usize, xallocx(p, usize, 0, flags),
+	    "Growth did not happen in place");
+	dallocx(p, flags);
+}
+TEST_END
+
 TEST_BEGIN(test_shared_shards) {
 	test_skip_if(!sets_booted());
 	unsigned n = hpa_shard_sets_global.sets[0].nshards;
@@ -478,7 +497,7 @@ main(void) {
 		opt_hpa = true;
 	}
 	return test_no_reentrancy(test_boot, test_automatic_arenas,
-	    test_manual_arena, test_beyond_the_sets, test_shared_shards,
-	    test_purge, test_fork, test_background_thread,
+	    test_manual_arena, test_beyond_the_sets, test_resize,
+	    test_shared_shards, test_purge, test_fork, test_background_thread,
 	    test_fork_background_thread, test_fork_new_shard);
 }
