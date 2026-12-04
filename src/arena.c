@@ -1223,6 +1223,11 @@ arena_ptr_array_flush_impl_large(tsdn_t *tsdn, szind_t binind,
 			void *ptr = arr->ptr[i];
 			edata = item_edata[i].edata;
 			assert(ptr != NULL && edata != NULL);
+			if (large_dalloc_safety_checks(
+			        edata, ptr, sz_index2size(binind))) {
+				/* See the comment in isfree. */
+				continue;
+			}
 			if (edata_arena_ind_get(edata) != cur_arena_ind) {
 				/*
 				 * The object was allocated either via a
@@ -1233,11 +1238,6 @@ arena_ptr_array_flush_impl_large(tsdn_t *tsdn, szind_t binind,
 				arr->ptr[ndeferred] = ptr;
 				item_edata[ndeferred].edata = edata;
 				ndeferred++;
-				continue;
-			}
-			if (large_dalloc_safety_checks(
-			        edata, ptr, sz_index2size(binind))) {
-				/* See the comment in isfree. */
 				continue;
 			}
 			large_dalloc_finish(tsdn, edata);
