@@ -21,6 +21,7 @@ hpa_central_init(
 	central->base = base;
 	central->eden = NULL;
 	central->eden_len = 0;
+	atomic_store_zu(&central->age_counter, 0, ATOMIC_RELAXED);
 	central->hooks = *hooks;
 	return false;
 }

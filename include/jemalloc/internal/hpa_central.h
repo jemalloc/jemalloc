@@ -2,6 +2,7 @@
 #define JEMALLOC_INTERNAL_HPA_CENTRAL_H
 
 #include "jemalloc/internal/jemalloc_preamble.h"
+#include "jemalloc/internal/atomic.h"
 #include "jemalloc/internal/base.h"
 #include "jemalloc/internal/hpa_hooks.h"
 #include "jemalloc/internal/hpdata.h"
@@ -28,9 +29,21 @@ struct hpa_central_s {
 	/* Source for metadata. */
 	base_t *base;
 
+	/*
+	 * Monotonic pageslab age shared across all HPA shards backed by this
+	 * central.
+	 */
+	atomic_zu_t age_counter;
+
 	/* The HPA hooks. */
 	hpa_hooks_t hooks;
 };
+
+static inline uint64_t
+hpa_central_age_next(hpa_central_t *central) {
+	return (uint64_t)atomic_fetch_add_zu(
+	    &central->age_counter, 1, ATOMIC_RELAXED);
+}
 
 bool hpa_central_init(
     hpa_central_t *central, base_t *base, const hpa_hooks_t *hooks);
