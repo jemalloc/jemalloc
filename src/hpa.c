@@ -87,7 +87,6 @@ hpa_shard_init(tsdn_t *tsdn, hpa_shard_t *shard, hpa_central_t *central,
 	shard->base = base;
 	edata_cache_fast_init(&shard->ecf, edata_cache);
 	psset_init(&shard->psset);
-	shard->age_counter = 0;
 	shard->ind = ind;
 	shard->emap = emap;
 
@@ -744,7 +743,7 @@ hpa_try_alloc_from_one_ps(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 		 * pageslab, and the allocations in the new pageslab are by
 		 * definition the youngest in this hpa shard.
 		 */
-		hpdata_age_set(ps, shard->age_counter++);
+		hpdata_age_set(ps, hpa_central_age_next(shard->central));
 	}
 
 	size_t nsuccess = 0;
@@ -871,7 +870,8 @@ hpa_alloc_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 	 * while we're doing this potentially expensive system call.
 	 */
 	hpdata_t *ps = hpa_central_extract(tsdn, shard->central, size,
-	    shard->age_counter++, hpa_is_hugify_eager(shard), &oom);
+	    hpa_central_age_next(shard->central), hpa_is_hugify_eager(shard),
+	    &oom);
 	if (ps == NULL) {
 		malloc_mutex_unlock(tsdn, &shard->grow_mtx);
 		return nsuccess;
