@@ -172,7 +172,8 @@ sec_multishard_trylock_alloc(
 	sec_bin_t *bin;
 	for (size_t i = 0; i < sec->opts.nshards; ++i) {
 		bin = sec_bin_pick(sec, cur_shard, pszind);
-		if (!malloc_mutex_trylock(tsdn, &bin->mtx)) {
+		if (atomic_load_zu(&bin->bytes_cur, ATOMIC_RELAXED) != 0
+		    && !malloc_mutex_trylock(tsdn, &bin->mtx)) {
 			edata_t *edata = sec_bin_alloc_locked(
 			    tsdn, sec, bin, size);
 			malloc_mutex_unlock(tsdn, &bin->mtx);
