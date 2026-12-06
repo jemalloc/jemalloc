@@ -90,7 +90,16 @@
 #elif defined(JEMALLOC_HAVE_ATTR)
 #  define JEMALLOC_ATTR(s) __attribute__((s))
 #  define JEMALLOC_ALIGNED(s) JEMALLOC_ATTR(aligned(s))
-#  ifdef JEMALLOC_HAVE_ATTR_ALLOC_SIZE
+/*
+ * Clang turns alloc_size into LLVM's allocsize, which the optimizer takes to
+ * be the exact size of the allocated object rather than a lower bound.  That
+ * is at odds with the *allocx() API, whose usable size is rounded up to the
+ * size class, and with xallocx(), which resizes an allocation in place:
+ * accesses past the originally requested size get optimized as if they could
+ * not happen.  GCC only uses the attribute for diagnostics and for
+ * __builtin_object_size().
+ */
+#  if defined(JEMALLOC_HAVE_ATTR_ALLOC_SIZE) && !defined(__clang__)
 #    define JEMALLOC_ALLOC_SIZE(s) JEMALLOC_ATTR(alloc_size(s))
 #    define JEMALLOC_ALLOC_SIZE2(s1, s2) JEMALLOC_ATTR(alloc_size(s1, s2))
 #  else
