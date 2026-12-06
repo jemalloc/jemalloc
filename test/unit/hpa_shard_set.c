@@ -85,6 +85,7 @@ real_sets_create(tsdn_t *tsdn) {
 static void
 real_sets_destroy(tsdn_t *tsdn, real_sets_t *rs) {
 	base_delete(tsdn, rs->base);
+	rtree_ctx_data_init(tsd_rtree_ctx(tsd_fetch()));
 	free(rs);
 }
 
@@ -416,9 +417,219 @@ TEST_BEGIN(test_stats_unbooted) {
 }
 TEST_END
 
+static bool
+test_hugify_noop(void *ptr, size_t size, bool sync) {
+	(void)ptr;
+	(void)size;
+	(void)sync;
+	return false;
+}
+
+static void
+test_dehugify_noop(void *ptr, size_t size) {
+	(void)ptr;
+	(void)size;
+}
+
+TEST_BEGIN(test_shared_dirty_budget_gate) {
+	test_skip_if(!hpa_supported());
+
+	tsdn_t      *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t *rs = real_sets_create(tsdn);
+
+	hpa_shard_sets_config_t config;
+	memset(&config, 0, sizeof(config));
+	config.nshards[0] = 1;
+	config.nshards[1] = 1;
+
+	hpa_shard_opts_t opts = opt_hpa_opts;
+	opts.slab_max_alloc = HUGEPAGE;
+	opts.dirty_mult = FXP_INIT_PERCENT(25);
+	opts.deferral_allowed = false;
+	opts.min_purge_interval_ms = 0;
+	opts.purge_threshold = PAGE;
+	opts.hugify_style = hpa_hugify_style_none;
+	opts.hugification_threshold = HUGEPAGE;
+
+	sec_opts_t sec_opts = {0};
+	sec_opts.nshards = 0;
+
+	hpa_shard_sets_t sets;
+	memset(&sets, 0, sizeof(sets));
+	assert_false(hpa_shard_sets_boot(tsdn, &sets, rs->base, &rs->central,
+	    &rs->emap, &rs->edata_cache, &config, &opts, &sec_opts),
+	    "hpa_shard_sets_boot failed");
+
+	hpa_shard_t *s0 = hpa_shard_choose(tsdn, &sets.sets[0], 0);
+	hpa_shard_t *s1 = hpa_shard_choose(tsdn, &sets.sets[1], 0);
+	assert_ptr_not_null(s0, "");
+	assert_ptr_not_null(s1, "");
+
+	bool     deferred = false;
+	edata_t *e0[16];
+	edata_t *e1[8];
+	/* 16 active pages in s0 (0 dirty). */
+	for (unsigned i = 0; i < 16; i++) {
+		e0[i] = hpa_alloc(tsdn, s0, PAGE, PAGE, false, false, false,
+		    &deferred);
+		assert_ptr_not_null(e0[i], "");
+	}
+	/* 8 active pages in s1 (size 2*PAGE => 16 pages total, or PAGE). */
+	for (unsigned i = 0; i < 8; i++) {
+		e1[i] = hpa_alloc(tsdn, s1, PAGE, PAGE, false, false, false,
+		    &deferred);
+		assert_ptr_not_null(e1[i], "");
+	}
+
+	/*
+	 * Free 4 pages in s1: locally s1 has 4 dirty > 25% of 4 active (= 1),
+	 * but aggregate has 4 dirty <= 25% of 20 active (= 5), so s1 must
+	 * borrow s0's headroom and skip purging.
+	 */
+	for (unsigned i = 0; i < 4; i++) {
+		hpa_dalloc(tsdn, s1, e1[i], &deferred);
+	}
+	hpa_shard_stats_t st1;
+	memset(&st1, 0, sizeof(st1));
+	hpa_shard_stats_merge(tsdn, s1, &st1);
+	expect_u64_eq(st1.nonderived_stats.npurges, 0,
+	    "s1 should not purge while aggregate dirty <= aggregate budget");
+	expect_zu_eq(hpa_shard_sets_ndirty(&sets), 4, "");
+
+	/*
+	 * Free 3 more pages in s1: aggregate becomes 7 dirty > 25% of 17
+	 * active (= 4), so s1 (over its local share) must purge.
+	 */
+	for (unsigned i = 4; i < 7; i++) {
+		hpa_dalloc(tsdn, s1, e1[i], &deferred);
+	}
+	memset(&st1, 0, sizeof(st1));
+	hpa_shard_stats_merge(tsdn, s1, &st1);
+	expect_u64_gt(st1.nonderived_stats.npurges, 0,
+	    "s1 should purge once aggregate dirty exceeds aggregate budget");
+
+	hpa_dalloc(tsdn, s1, e1[7], &deferred);
+	for (unsigned i = 0; i < 16; i++) {
+		hpa_dalloc(tsdn, s0, e0[i], &deferred);
+	}
+	hpa_shard_destroy(tsdn, s0);
+	hpa_shard_destroy(tsdn, s1);
+	expect_zu_eq(atomic_load_zu(&sets.shared_dirty.total_nactive,
+	    ATOMIC_RELAXED), 0, "");
+	expect_zu_eq(atomic_load_zu(&sets.shared_dirty.total_ndirty,
+	    ATOMIC_RELAXED), 0, "");
+
+	real_sets_destroy(tsdn, rs);
+}
+TEST_END
+
+TEST_BEGIN(test_shared_dirty_hugify_gate) {
+	test_skip_if(!hpa_supported());
+	test_skip_if(HUGEPAGE_PAGES < 4);
+
+	tsdn_t      *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t *rs = real_sets_create(tsdn);
+
+	size_t chunk = HUGEPAGE / 4;
+	hpa_shard_sets_config_t config;
+	memset(&config, 0, sizeof(config));
+	config.nshards[0] = 1;
+	config.nshards[1] = 1;
+
+	hpa_shard_opts_t opts = opt_hpa_opts;
+	opts.slab_max_alloc = HUGEPAGE;
+	opts.dirty_mult = FXP_INIT_PERCENT(25);
+	opts.deferral_allowed = true;
+	opts.min_purge_interval_ms = 0;
+	opts.purge_threshold = PAGE;
+	opts.hugify_style = hpa_hugify_style_lazy;
+	opts.hugify_delay_ms = 0;
+	opts.hugify_sync = true;
+	opts.hugification_threshold = 3 * chunk;
+
+	sec_opts_t sec_opts = {0};
+	sec_opts.nshards = 0;
+
+	hpa_hooks_t hooks = hpa_hooks_default;
+	hooks.hugify = &test_hugify_noop;
+	hooks.dehugify = &test_dehugify_noop;
+	hpa_central_t central;
+	assert_false(hpa_central_init(&central, rs->base, &hooks), "");
+
+	hpa_shard_sets_t sets;
+	memset(&sets, 0, sizeof(sets));
+	assert_false(hpa_shard_sets_boot(tsdn, &sets, rs->base, &central,
+	    &rs->emap, &rs->edata_cache, &config, &opts, &sec_opts),
+	    "hpa_shard_sets_boot failed");
+
+	hpa_shard_t *s0 = hpa_shard_choose(tsdn, &sets.sets[0], 0);
+	hpa_shard_t *s1 = hpa_shard_choose(tsdn, &sets.sets[1], 0);
+	assert_ptr_not_null(s0, "");
+	assert_ptr_not_null(s1, "");
+
+	bool     deferred = false;
+	edata_t *e0, *e1a[3], *e1b[3];
+	/* s0: 1/4 hugepage active, 0 dirty. */
+	e0 = hpa_alloc(tsdn, s0, chunk, PAGE, false, false, false, &deferred);
+	assert_ptr_not_null(e0, "");
+	/*
+	 * Case (a): s1 allocates 3/4 hugepage (nretained = 1/4 = 4/16).
+	 * Locally 4/16 > 25% of 3/4 (3/16), but globally 4/16 <= 25% of 4/4
+	 * (4/16), so s1 borrows s0's headroom and hugifies without purging.
+	 */
+	for (unsigned i = 0; i < 3; i++) {
+		e1a[i] = hpa_alloc(tsdn, s1, chunk, PAGE, false, false, false,
+		    &deferred);
+		assert_ptr_not_null(e1a[i], "");
+	}
+	hpa_shard_do_deferred_work(tsdn, s1);
+	hpa_shard_stats_t st1;
+	memset(&st1, 0, sizeof(st1));
+	hpa_shard_stats_merge(tsdn, s1, &st1);
+	expect_u64_eq(st1.nonderived_stats.nhugifies, 1,
+	    "s1 should hugify using aggregate dirty headroom");
+	expect_u64_eq(st1.nonderived_stats.npurges, 0, "");
+
+	/*
+	 * Case (b): fill slab 1's remaining 1/4 so slab 2 gets a fresh slab
+	 * (3/4 active, nretained = 1/4), then free 1/4 from slab 1.
+	 * Aggregate active = 7/4 (g_max = 7/16), g_dirty = 4/16 <= 7/16,
+	 * but g_dirty + nretained = 8/16 > 7/16: hpa_should_purge() must
+	 * fall through to hpa_hugify_blocked_by_ndirty(), purge slab 1, and
+	 * unblock slab 2's hugification.
+	 */
+	edata_t *e1a_fill = hpa_alloc(
+	    tsdn, s1, chunk, PAGE, false, false, false, &deferred);
+	assert_ptr_not_null(e1a_fill, "");
+	for (unsigned i = 0; i < 3; i++) {
+		e1b[i] = hpa_alloc(tsdn, s1, chunk, PAGE, false, false, false,
+		    &deferred);
+		assert_ptr_not_null(e1b[i], "");
+	}
+	hpa_dalloc(tsdn, s1, e1a_fill, &deferred);
+	hpa_shard_do_deferred_work(tsdn, s1);
+	memset(&st1, 0, sizeof(st1));
+	hpa_shard_stats_merge(tsdn, s1, &st1);
+	expect_u64_gt(st1.nonderived_stats.npurges, 0,
+	    "s1 should purge to unblock hugification when g_dirty + nretained > g_max");
+	expect_u64_eq(st1.nonderived_stats.nhugifies, 2,
+	    "slab 2 should hugify once dirty pages are purged");
+
+	for (unsigned i = 0; i < 3; i++) {
+		hpa_dalloc(tsdn, s1, e1b[i], &deferred);
+		hpa_dalloc(tsdn, s1, e1a[i], &deferred);
+	}
+	hpa_dalloc(tsdn, s0, e0, &deferred);
+	hpa_shard_destroy(tsdn, s0);
+	hpa_shard_destroy(tsdn, s1);
+	real_sets_destroy(tsdn, rs);
+}
+TEST_END
+
 int
 main(void) {
 	return test_no_reentrancy(test_boot_layout, test_lazy_init,
 	    test_fork_hooks, test_pick_by_affinity, test_config_validate,
-	    test_stats_without_shards, test_stats_unbooted);
+	    test_stats_without_shards, test_stats_unbooted,
+	    test_shared_dirty_budget_gate, test_shared_dirty_hugify_gate);
 }

@@ -113,6 +113,8 @@ hpa_shard_sets_boot(tsdn_t *tsdn, hpa_shard_sets_t *sets, base_t *base,
 	sets->central = central;
 	sets->emap = emap;
 	sets->edata_cache = edata_cache;
+	atomic_store_zu(&sets->shared_dirty.total_nactive, 0, ATOMIC_RELAXED);
+	atomic_store_zu(&sets->shared_dirty.total_ndirty, 0, ATOMIC_RELAXED);
 
 	/*
 	 * Bands that start above the largest usable size the HPA serves need no
@@ -163,6 +165,7 @@ hpa_shard_choose_hard(
 		        &shard_set->opts, &shard_set->sec_opts)) {
 			shard = NULL;
 		} else {
+			shard->shared_dirty = &sets->shared_dirty;
 			atomic_store_p(&shard_set->shards[idx], shard,
 			    ATOMIC_RELEASE);
 		}
