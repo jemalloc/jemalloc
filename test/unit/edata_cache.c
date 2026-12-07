@@ -1,5 +1,7 @@
 #include "test/jemalloc_test.h"
 
+extern size_t base_edata_batch_count(void);
+
 #include "jemalloc/internal/edata_cache.h"
 
 static void
@@ -64,31 +66,33 @@ TEST_BEGIN(test_edata_cache_fast_simple) {
 	test_edata_cache_init(&ec);
 	edata_cache_fast_init(&ecf, &ec);
 
+	size_t batch = base_edata_batch_count();
+
 	edata_t *ed1 = edata_cache_fast_get(TSDN_NULL, &ecf);
 	expect_ptr_not_null(ed1, "");
-	expect_zu_eq(ecf_count(&ecf), 0, "");
+	expect_zu_eq(ecf_count(&ecf), batch - 1, "");
 	expect_zu_eq(atomic_load_zu(&ec.count, ATOMIC_RELAXED), 0, "");
 
 	edata_t *ed2 = edata_cache_fast_get(TSDN_NULL, &ecf);
 	expect_ptr_not_null(ed2, "");
-	expect_zu_eq(ecf_count(&ecf), 0, "");
+	expect_zu_eq(ecf_count(&ecf), batch - 2, "");
 	expect_zu_eq(atomic_load_zu(&ec.count, ATOMIC_RELAXED), 0, "");
 
 	edata_cache_fast_put(TSDN_NULL, &ecf, ed1);
-	expect_zu_eq(ecf_count(&ecf), 1, "");
+	expect_zu_eq(ecf_count(&ecf), batch - 1, "");
 	expect_zu_eq(atomic_load_zu(&ec.count, ATOMIC_RELAXED), 0, "");
 
 	edata_cache_fast_put(TSDN_NULL, &ecf, ed2);
-	expect_zu_eq(ecf_count(&ecf), 2, "");
+	expect_zu_eq(ecf_count(&ecf), batch, "");
 	expect_zu_eq(atomic_load_zu(&ec.count, ATOMIC_RELAXED), 0, "");
 
 	/* LIFO ordering. */
 	expect_ptr_eq(ed2, edata_cache_fast_get(TSDN_NULL, &ecf), "");
-	expect_zu_eq(ecf_count(&ecf), 1, "");
+	expect_zu_eq(ecf_count(&ecf), batch - 1, "");
 	expect_zu_eq(atomic_load_zu(&ec.count, ATOMIC_RELAXED), 0, "");
 
 	expect_ptr_eq(ed1, edata_cache_fast_get(TSDN_NULL, &ecf), "");
-	expect_zu_eq(ecf_count(&ecf), 0, "");
+	expect_zu_eq(ecf_count(&ecf), batch - 2, "");
 	expect_zu_eq(atomic_load_zu(&ec.count, ATOMIC_RELAXED), 0, "");
 
 	test_edata_cache_destroy(&ec);
@@ -128,12 +132,40 @@ TEST_BEGIN(test_edata_cache_fill) {
 	}
 	expect_zu_eq(0, ecf_count(&ecf), "");
 
-	/* When forced, we should alloc from the base. */
+	/* When forced, we batch-allocate up to one base page from base. */
+	size_t stride = ALIGNMENT_CEILING(EDATA_ALLOC_SIZE, EDATA_ALIGNMENT);
+	size_t batch = base_edata_batch_count();
+	expect_zu_ge(batch, 1, "");
+	if (stride <= PAGE) {
+		expect_zu_le(batch * stride, PAGE, "");
+	}
+	size_t allocated, edata_allocated0 = 0, edata_allocated1 = 0,
+	    rtree_allocated, resident, mapped, n_thp;
+	if (config_stats) {
+		base_stats_get(TSDN_NULL, ec.base, &allocated,
+		    &edata_allocated0, &rtree_allocated, &resident, &mapped,
+		    &n_thp);
+	}
 	edata_t *edata = edata_cache_fast_get(TSDN_NULL, &ecf);
 	expect_ptr_not_null(edata, "");
-	expect_zu_eq(0, ecf_count(&ecf), "Allocated more than necessary");
+	expect_zu_eq(0, (uintptr_t)edata % EDATA_ALIGNMENT, "");
+	expect_zu_eq(batch - 1, ecf_count(&ecf),
+	    "Should batch-fill up to one base page");
 	expect_zu_eq(0, atomic_load_zu(&ec.count, ATOMIC_RELAXED),
-	    "Allocated more than necessary");
+	    "Fallback should remain empty");
+	for (size_t i = 1; i < batch; i++) {
+		edata_t *next = edata_cache_fast_get(TSDN_NULL, &ecf);
+		expect_ptr_not_null(next, "");
+		expect_zu_eq(0, (uintptr_t)next % EDATA_ALIGNMENT, "");
+	}
+	expect_zu_eq(0, ecf_count(&ecf), "");
+	if (config_stats) {
+		base_stats_get(TSDN_NULL, ec.base, &allocated,
+		    &edata_allocated1, &rtree_allocated, &resident, &mapped,
+		    &n_thp);
+		expect_zu_eq(edata_allocated1 - edata_allocated0,
+		    batch * stride, "");
+	}
 
 	/*
 	 * We should correctly fill in the common case where the fallback isn't

@@ -653,6 +653,38 @@ base_alloc_edata(tsdn_t *tsdn, base_t *base) {
 	return edata;
 }
 
+static inline size_t
+base_edata_stride(void) {
+	return ALIGNMENT_CEILING(EDATA_ALLOC_SIZE, EDATA_ALIGNMENT);
+}
+
+JET_EXTERN size_t
+base_edata_batch_count(void) {
+	size_t n = PAGE / base_edata_stride();
+	return n > 0 ? n : 1;
+}
+
+edata_t *
+base_alloc_edata_batch(
+    tsdn_t *tsdn, base_t *base, edata_list_inactive_t *list) {
+	size_t n = base_edata_batch_count();
+	size_t stride = base_edata_stride();
+	size_t esn;
+	void  *mem = base_alloc_impl(tsdn, base, stride * n, EDATA_ALIGNMENT,
+	    &esn, config_stats ? &base->edata_allocated : NULL);
+	if (mem == NULL) {
+		return n > 1 ? base_alloc_edata(tsdn, base) : NULL;
+	}
+	edata_t *first = (edata_t *)mem;
+	edata_esn_set(first, esn);
+	for (size_t i = 1; i < n; i++) {
+		edata_t *edata = (edata_t *)((byte_t *)mem + i * stride);
+		edata_esn_set(edata, esn);
+		edata_list_inactive_append(list, edata);
+	}
+	return first;
+}
+
 void *
 base_alloc_rtree(tsdn_t *tsdn, base_t *base, size_t size) {
 	return base_alloc_impl(tsdn, base, size, CACHELINE, NULL,
