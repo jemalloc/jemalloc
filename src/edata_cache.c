@@ -101,10 +101,12 @@ edata_cache_fast_get(tsdn_t *tsdn, edata_cache_fast_t *ecs) {
 		edata_list_inactive_remove(&ecs->list, edata);
 	} else {
 		/*
-		 * Slowest path (fallback was also empty); allocate something
-		 * new.
+		 * Slowest path (fallback was also empty); batch-allocate up to
+		 * one base page of edata_t structs to amortize base->mtx
+		 * contention when multiple shards share a base.
 		 */
-		edata = base_alloc_edata(tsdn, ecs->fallback->base);
+		edata = base_alloc_edata_batch(
+		    tsdn, ecs->fallback->base, &ecs->list);
 	}
 	return edata;
 }

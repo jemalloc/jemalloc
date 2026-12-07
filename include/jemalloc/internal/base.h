@@ -105,6 +105,8 @@ extent_hooks_t *base_extent_hooks_set(
     base_t *base, extent_hooks_t *extent_hooks);
 void    *base_alloc(tsdn_t *tsdn, base_t *base, size_t size, size_t alignment);
 edata_t *base_alloc_edata(tsdn_t *tsdn, base_t *base);
+edata_t *base_alloc_edata_batch(
+    tsdn_t *tsdn, base_t *base, edata_list_inactive_t *list);
 void    *base_alloc_rtree(tsdn_t *tsdn, base_t *base, size_t size);
 void    *b0_alloc_tcache_stack(tsdn_t *tsdn, size_t size);
 void     b0_dalloc_tcache_stack(tsdn_t *tsdn, void *tcache_stack);
