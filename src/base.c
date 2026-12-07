@@ -577,7 +577,7 @@ base_extent_hooks_set(base_t *base, extent_hooks_t *extent_hooks) {
 
 static void *
 base_alloc_impl(tsdn_t *tsdn, base_t *base, size_t size, size_t alignment,
-    size_t *esn, size_t *ret_usize) {
+    size_t *esn, size_t *total_allocated) {
 	alignment = QUANTUM_CEILING(alignment);
 	size_t usize = ALIGNMENT_CEILING(size, alignment);
 	size_t asize = usize + alignment - QUANTUM;
@@ -605,8 +605,8 @@ base_alloc_impl(tsdn_t *tsdn, base_t *base, size_t size, size_t alignment,
 	if (esn != NULL) {
 		*esn = (size_t)edata_sn_get(edata);
 	}
-	if (ret_usize != NULL) {
-		*ret_usize = usize;
+	if (total_allocated != NULL) {
+		*total_allocated += usize;
 	}
 label_return:
 	malloc_mutex_unlock(tsdn, &base->mtx);
@@ -628,14 +628,12 @@ base_alloc(tsdn_t *tsdn, base_t *base, size_t size, size_t alignment) {
 
 edata_t *
 base_alloc_edata(tsdn_t *tsdn, base_t *base) {
-	size_t   esn, usize;
-	edata_t *edata = base_alloc_impl(
-	    tsdn, base, EDATA_ALLOC_SIZE, EDATA_ALIGNMENT, &esn, &usize);
+	size_t   esn;
+	edata_t *edata = base_alloc_impl(tsdn, base, EDATA_ALLOC_SIZE,
+	    EDATA_ALIGNMENT, &esn,
+	    config_stats ? &base->edata_allocated : NULL);
 	if (edata == NULL) {
 		return NULL;
-	}
-	if (config_stats) {
-		base->edata_allocated += usize;
 	}
 	edata_esn_set(edata, esn);
 	return edata;
@@ -643,16 +641,8 @@ base_alloc_edata(tsdn_t *tsdn, base_t *base) {
 
 void *
 base_alloc_rtree(tsdn_t *tsdn, base_t *base, size_t size) {
-	size_t usize;
-	void  *rtree = base_alloc_impl(
-            tsdn, base, size, CACHELINE, NULL, &usize);
-	if (rtree == NULL) {
-		return NULL;
-	}
-	if (config_stats) {
-		base->rtree_allocated += usize;
-	}
-	return rtree;
+	return base_alloc_impl(tsdn, base, size, CACHELINE, NULL,
+	    config_stats ? &base->rtree_allocated : NULL);
 }
 
 static inline void
