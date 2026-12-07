@@ -621,7 +621,8 @@ prof_log_emit_metadata(emitter_t *emitter) {
 	emitter_json_object_end(emitter);
 }
 
-#define PROF_LOG_STOP_BUFSIZE PROF_DUMP_BUFSIZE
+#define PROF_LOG_STOP_BUFSIZE                                                  \
+	(PROF_DUMP_BUFSIZE < 4096 ? PROF_DUMP_BUFSIZE : 4096)
 JEMALLOC_COLD
 bool
 prof_log_stop(tsdn_t *tsdn) {
@@ -672,8 +673,9 @@ prof_log_stop(tsdn_t *tsdn) {
 	arg.fd = fd;
 
 	buf_writer_t buf_writer;
-	buf_writer_init(tsdn, &buf_writer, prof_emitter_write_cb, &arg, NULL,
-	    PROF_LOG_STOP_BUFSIZE);
+	char         buf[PROF_LOG_STOP_BUFSIZE];
+	buf_writer_init(tsdn, &buf_writer, prof_emitter_write_cb, &arg, buf,
+	    sizeof(buf));
 	emitter_init(
 	    &emitter, emitter_output_json_compact, buf_writer_cb, &buf_writer);
 
