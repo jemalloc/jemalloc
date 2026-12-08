@@ -20,7 +20,7 @@ hpa_central_init(
 
 	central->base = base;
 	central->eden = NULL;
-	central->eden_len = 0;
+	atomic_store_zu(&central->eden_len, 0, ATOMIC_RELAXED);
 	central->hooks = *hooks;
 	return false;
 }
@@ -52,7 +52,8 @@ hpa_central_extract(tsdn_t *tsdn, hpa_central_t *central, size_t size,
 	        && opt_experimental_hpa_start_huge_if_thp_always);
 
 	/* Is eden a perfect fit? */
-	if (central->eden != NULL && central->eden_len == HUGEPAGE) {
+	if (central->eden != NULL
+	    && atomic_load_zu(&central->eden_len, ATOMIC_RELAXED) == HUGEPAGE) {
 		ps = hpa_alloc_ps(tsdn, central);
 		if (ps == NULL) {
 			*oom = true;
@@ -61,7 +62,7 @@ hpa_central_extract(tsdn_t *tsdn, hpa_central_t *central, size_t size,
 		}
 		hpdata_init(ps, central->eden, age, start_as_huge);
 		central->eden = NULL;
-		central->eden_len = 0;
+		atomic_store_zu(&central->eden_len, 0, ATOMIC_RELAXED);
 		malloc_mutex_unlock(tsdn, &central->grow_mtx);
 		return ps;
 	}
@@ -91,7 +92,8 @@ hpa_central_extract(tsdn_t *tsdn, hpa_central_t *central, size_t size,
 			return NULL;
 		}
 		central->eden = new_eden;
-		central->eden_len = HPA_EDEN_SIZE;
+		atomic_store_zu(
+		    &central->eden_len, HPA_EDEN_SIZE, ATOMIC_RELAXED);
 	} else {
 		/* Eden is already nonempty; only need an edata for ps. */
 		ps = hpa_alloc_ps(tsdn, central);
@@ -103,8 +105,9 @@ hpa_central_extract(tsdn_t *tsdn, hpa_central_t *central, size_t size,
 	}
 	assert(ps != NULL);
 	assert(central->eden != NULL);
-	assert(central->eden_len > HUGEPAGE);
-	assert(central->eden_len % HUGEPAGE == 0);
+	size_t eden_len = atomic_load_zu(&central->eden_len, ATOMIC_RELAXED);
+	assert(eden_len > HUGEPAGE);
+	assert(eden_len % HUGEPAGE == 0);
 	assert(HUGEPAGE_ADDR2BASE(central->eden) == central->eden);
 
 	hpdata_init(ps, central->eden, age, start_as_huge);
@@ -112,9 +115,15 @@ hpa_central_extract(tsdn_t *tsdn, hpa_central_t *central, size_t size,
 	char *eden_char = (char *)central->eden;
 	eden_char += HUGEPAGE;
 	central->eden = (void *)eden_char;
-	central->eden_len -= HUGEPAGE;
+	atomic_store_zu(
+	    &central->eden_len, eden_len - HUGEPAGE, ATOMIC_RELAXED);
 
 	malloc_mutex_unlock(tsdn, &central->grow_mtx);
 
 	return ps;
+}
+
+size_t
+hpa_central_eden_len_get(hpa_central_t *central) {
+	return atomic_load_zu(&central->eden_len, ATOMIC_RELAXED);
 }

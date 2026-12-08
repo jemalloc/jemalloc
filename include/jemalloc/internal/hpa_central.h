@@ -21,10 +21,10 @@ struct hpa_central_s {
 	 * hugepage-aligned number of hugepages.  We carve them off one at a
 	 * time to satisfy new pageslab requests.
 	 *
-	 * Guarded by grow_mtx.
+	 * Guarded by grow_mtx; eden_len is atomic so stats can read it unlocked.
 	 */
-	void  *eden;
-	size_t eden_len;
+	void       *eden;
+	atomic_zu_t eden_len;
 	/* Source for metadata. */
 	base_t *base;
 
@@ -35,6 +35,7 @@ struct hpa_central_s {
 bool hpa_central_init(
     hpa_central_t *central, base_t *base, const hpa_hooks_t *hooks);
 
+size_t    hpa_central_eden_len_get(hpa_central_t *central);
 hpdata_t *hpa_central_extract(tsdn_t *tsdn, hpa_central_t *central, size_t size,
     uint64_t age, bool hugify_eager, bool *oom);
 
