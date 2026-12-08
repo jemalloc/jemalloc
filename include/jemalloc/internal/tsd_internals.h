@@ -73,6 +73,8 @@ typedef void (*test_callback_t)(int *);
 	O(thread_deallocated_last_event, uint64_t, uint64_t)                   \
 	O(thread_deallocated_next_event, uint64_t, uint64_t)                   \
 	O(te_data, te_data_t, te_data_t)                                       \
+	O(tcache_gc_last_alloc, uint64_t, uint64_t)                            \
+	O(tcache_gc_last_dalloc, uint64_t, uint64_t)                           \
 	O(prof_sample_last_event, uint64_t, uint64_t)                          \
 	O(stats_interval_last_event, uint64_t, uint64_t)                       \
 	O(prof_tdata, prof_tdata_t *, prof_tdata_t *)                          \
@@ -96,7 +98,8 @@ typedef void (*test_callback_t)(int *);
 	    /* thread_allocated_next_event */ 0,                               \
 	    /* thread_deallocated_last_event */ 0,                             \
 	    /* thread_deallocated_next_event */ 0,                             \
-	    /* te_data */ TE_DATA_INITIALIZER, /* prof_sample_last_event */ 0, \
+	    /* te_data */ TE_DATA_INITIALIZER, /* tcache_gc_last_alloc */ 0,   \
+	    /* tcache_gc_last_dalloc */ 0, /* prof_sample_last_event */ 0,     \
 	    /* stats_interval_last_event */ 0, /* prof_tdata */ NULL,          \
 	    /* prng_state */ 0, /* san_extents_until_guard_small */ 0,         \
 	    /* san_extents_until_guard_large */ 0, /* iarena */ NULL,          \
