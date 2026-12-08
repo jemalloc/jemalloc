@@ -111,13 +111,13 @@ bin_slab_reg_alloc_batch(
 #if (!defined JEMALLOC_INTERNAL_POPCOUNTL) || (defined BITMAP_USE_TREE)
 		size_t nalloc = cnt - i;
 #else
-		size_t nalloc = popcount_lu(g);
+		size_t nalloc = popcount_zu(g);
 		if (nalloc > (cnt - i)) {
 			nalloc = cnt - i;
 		}
 #endif
 		while (nalloc--) {
-			size_t bit = cfs_lu(&g);
+			size_t bit = cfs_zu(&g);
 			size_t regind = shift + bit;
 			/* NOLINTNEXTLINE(performance-no-int-to-ptr) */
 			*(ptrs + i) = (void *)(base + regsize * regind);

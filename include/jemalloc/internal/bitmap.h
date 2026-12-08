@@ -5,8 +5,12 @@
 #include "jemalloc/internal/bit_util.h"
 #include "jemalloc/internal/sc.h"
 
-typedef unsigned long bitmap_t;
-#define LG_SIZEOF_BITMAP LG_SIZEOF_LONG
+/*
+ * Pointer-sized, as 32-bit groups (long on LLP64) would give 4 KiB-page slabs
+ * a tree bitmap and push edata_t past EDATA_ALIGNMENT.
+ */
+typedef size_t bitmap_t;
+#define LG_SIZEOF_BITMAP LG_SIZEOF_PTR
 
 /* Maximum bitmap bit count is 2^LG_BITMAP_MAXBITS. */
 #if SC_LG_SLAB_MAXREGS_MAX > LG_CEIL(SC_NSIZES)
@@ -33,7 +37,7 @@ typedef unsigned long bitmap_t;
 
 /*
  * Do some analysis on how big the bitmap is before we use a tree.  For a brute
- * force linear search, if we would have to call ffs_lu() more than 2^3 times,
+ * force linear search, if we would have to call ffs_zu() more than 2^3 times,
  * use a tree instead.
  */
 #if LG_BITMAP_MAXBITS - LG_BITMAP_GROUP_NBITS > 3
@@ -286,10 +290,10 @@ bitmap_ffu(const bitmap_t *bitmap, const bitmap_info_t *binfo, size_t min_bit) {
 		    (unsigned)(((min_bit > bit) ? (min_bit - bit) : 0)
 		        >> (lg_bits_per_group - LG_BITMAP_GROUP_NBITS));
 		assert(group_nmask <= BITMAP_GROUP_NBITS);
-		bitmap_t group_mask = ~((1LU << group_nmask) - 1);
+		bitmap_t group_mask = ~((ZU(1) << group_nmask) - 1);
 		bitmap_t group_masked = group & group_mask;
-		if (group_masked == 0LU) {
-			if (group == 0LU) {
+		if (group_masked == 0) {
+			if (group == 0) {
 				return binfo->nbits;
 			}
 			/*
@@ -307,7 +311,7 @@ bitmap_ffu(const bitmap_t *bitmap, const bitmap_info_t *binfo, size_t min_bit) {
 			}
 			return bitmap_ffu(bitmap, binfo, sib_base);
 		}
-		bit += ((size_t)ffs_lu(group_masked))
+		bit += ((size_t)ffs_zu(group_masked))
 		    << (lg_bits_per_group - LG_BITMAP_GROUP_NBITS);
 	}
 	assert(bit >= min_bit);
@@ -316,11 +320,11 @@ bitmap_ffu(const bitmap_t *bitmap, const bitmap_info_t *binfo, size_t min_bit) {
 #else
 	size_t   i = min_bit >> LG_BITMAP_GROUP_NBITS;
 	bitmap_t g = bitmap[i]
-	    & ~((1LU << (min_bit & BITMAP_GROUP_NBITS_MASK)) - 1);
+	    & ~((ZU(1) << (min_bit & BITMAP_GROUP_NBITS_MASK)) - 1);
 	size_t bit;
 	while (1) {
 		if (g != 0) {
-			bit = ffs_lu(g);
+			bit = ffs_zu(g);
 			return (i << LG_BITMAP_GROUP_NBITS) + bit;
 		}
 		i++;
@@ -345,11 +349,11 @@ bitmap_sfu(bitmap_t *bitmap, const bitmap_info_t *binfo) {
 #ifdef BITMAP_USE_TREE
 	i = binfo->nlevels - 1;
 	g = bitmap[binfo->levels[i].group_offset];
-	bit = ffs_lu(g);
+	bit = ffs_zu(g);
 	while (i > 0) {
 		i--;
 		g = bitmap[binfo->levels[i].group_offset + bit];
-		bit = (bit << LG_BITMAP_GROUP_NBITS) + ffs_lu(g);
+		bit = (bit << LG_BITMAP_GROUP_NBITS) + ffs_zu(g);
 	}
 #else
 	i = 0;
@@ -358,7 +362,7 @@ bitmap_sfu(bitmap_t *bitmap, const bitmap_info_t *binfo) {
 		i++;
 		g = bitmap[i];
 	}
-	bit = (i << LG_BITMAP_GROUP_NBITS) + ffs_lu(g);
+	bit = (i << LG_BITMAP_GROUP_NBITS) + ffs_zu(g);
 #endif
 	bitmap_set(bitmap, binfo, bit);
 	return bit;
@@ -378,7 +382,7 @@ bitmap_ffu_group(
 	goff = 0;
 	for (unsigned i = binfo->nlevels - 1; i > 0; i--) {
 		bitmap_t g = bitmap[binfo->levels[i].group_offset + goff];
-		goff = (goff << LG_BITMAP_GROUP_NBITS) + ffs_lu(g);
+		goff = (goff << LG_BITMAP_GROUP_NBITS) + ffs_zu(g);
 	}
 #else
 	while (bitmap[goff] == 0) {
@@ -391,17 +395,18 @@ bitmap_ffu_group(
 
 static inline void
 bitmap_unset(bitmap_t *bitmap, const bitmap_info_t *binfo, size_t bit) {
-	size_t      goff;
-	bitmap_t   *gp;
-	bitmap_t    g;
-	UNUSED bool propagate;
+	size_t    goff;
+	bitmap_t *gp;
+	bitmap_t  g;
 
 	assert(bit < binfo->nbits);
 	assert(bitmap_get(bitmap, binfo, bit));
 	goff = bit >> LG_BITMAP_GROUP_NBITS;
 	gp = &bitmap[goff];
 	g = *gp;
-	propagate = (g == 0);
+#ifdef BITMAP_USE_TREE
+	bool propagate = (g == 0);
+#endif
 	assert((g & (ZU(1) << (bit & BITMAP_GROUP_NBITS_MASK))) == 0);
 	g ^= ZU(1) << (bit & BITMAP_GROUP_NBITS_MASK);
 	*gp = g;

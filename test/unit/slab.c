@@ -34,7 +34,27 @@ TEST_BEGIN(test_bin_slab_regind) {
 }
 TEST_END
 
+/*
+ * base_alloc_edata() rounds each record up to EDATA_ALIGNMENT, so a few bytes
+ * over it double the metadata spent per extent.
+ */
+TEST_BEGIN(test_edata_fits_alignment) {
+	/*
+	 * A dynamic page size or --with-lg-slab-maxregs sizes the slab bitmap
+	 * for more regions than a 4 KiB page holds.
+	 */
+	bool dynamic_page_size = false;
+#ifdef DYNAMIC_PAGE_SIZE
+	dynamic_page_size = true;
+#endif
+	test_skip_if(dynamic_page_size || LG_SIZEOF_PTR != 3 || LG_PAGE != 12
+	    || SC_LG_SLAB_MAXREGS_MAX != SC_LG_SLAB_MAXREGS_FOR(12));
+	expect_zu_le(sizeof(edata_t), EDATA_ALIGNMENT,
+	    "sizeof(slab_data_t) = %zu", sizeof(slab_data_t));
+}
+TEST_END
+
 int
 main(void) {
-	return test(test_bin_slab_regind);
+	return test(test_bin_slab_regind, test_edata_fits_alignment);
 }
