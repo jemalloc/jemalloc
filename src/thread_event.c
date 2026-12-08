@@ -274,13 +274,6 @@ te_update_dalloc_events(tsd_t *tsd, te_base_cb_t **to_trigger,
 			    te_dalloc_handlers[te_dalloc_tcache_gc];
 		}
 	}
-#ifdef JEMALLOC_STATS
-	assert(te_enabled_yes == te_dalloc_handlers[te_dalloc_peak]->enabled());
-	if (te_update_wait(tsd, accumbytes, allow, &waits[te_dalloc_peak], wait,
-	        te_dalloc_handlers[te_dalloc_peak], PEAK_EVENT_WAIT)) {
-		to_trigger[nto_trigger++] = te_dalloc_handlers[te_dalloc_peak];
-	}
-#endif
 	for (te_dalloc_t ue = te_dalloc_user0; ue <= te_dalloc_user3; ue++) {
 		te_enabled_t status = te_user_event_enabled(
 		    ue - te_dalloc_user0, false);

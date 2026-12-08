@@ -27,9 +27,6 @@ typedef enum te_alloc_e te_alloc_t;
 
 enum te_dalloc_e {
 	te_dalloc_tcache_gc,
-#ifdef JEMALLOC_STATS
-	te_dalloc_peak,
-#endif
 	te_dalloc_user0,
 	te_dalloc_user1,
 	te_dalloc_user2,

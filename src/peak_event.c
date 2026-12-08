@@ -49,7 +49,7 @@ peak_event_enabled(void) {
 	return config_stats ? te_enabled_yes : te_enabled_no;
 }
 
-/* Handles alloc and dalloc */
+/* Handles alloc only; see PEAK_EVENT_WAIT. */
 te_base_cb_t peak_te_handler = {
     .enabled = &peak_event_enabled,
     .new_event_wait = &peak_event_new_event_wait,

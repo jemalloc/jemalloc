@@ -157,9 +157,6 @@ te_base_cb_t *te_alloc_handlers[te_alloc_count] = {
     &user_alloc_handler3};
 
 te_base_cb_t *te_dalloc_handlers[te_dalloc_count] = {&tcache_gc_te_handler,
-#ifdef JEMALLOC_STATS
-    &peak_te_handler,
-#endif
     &user_dalloc_handler0, &user_dalloc_handler1, &user_dalloc_handler2,
     &user_dalloc_handler3};
 
