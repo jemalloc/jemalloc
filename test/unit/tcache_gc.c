@@ -93,7 +93,111 @@ TEST_BEGIN(test_tcache_gc_small_remote_count_and_shuffle) {
 }
 TEST_END
 
+static nstime_t mock_time;
+
+static void
+tcache_gc_nstime_update(nstime_t *time) {
+	if (nstime_compare(time, &mock_time) < 0) {
+		nstime_copy(time, &mock_time);
+	}
+}
+
+/* Bytes until the next GC check of one direction. */
+static uint64_t
+gc_wait_left(tsd_t *tsd, bool is_alloc) {
+	te_ctx_t ctx;
+	te_ctx_get(tsd, &ctx, is_alloc);
+	te_data_t *te = tsd_te_datap_get_unsafe(tsd);
+	uint64_t   wait = is_alloc ? te->alloc_wait[te_alloc_tcache_gc]
+	                           : te->dalloc_wait[te_dalloc_tcache_gc];
+	return wait
+	    - (te_ctx_current_bytes_get(&ctx) - te_ctx_last_event_get(&ctx));
+}
+
+TEST_BEGIN(test_tcache_gc_wait) {
+	uint64_t min_wait = opt_tcache_gc_incr_bytes;
+	test_skip_if(min_wait == 0 || min_wait > TE_MAX_INTERVAL / 8);
+	test_skip_if(opt_background_thread || opt_prof);
+	tsd_t *tsd = tsd_fetch();
+	test_skip_if(tcache_get(tsd) == NULL);
+	tcache_slow_t *tcache_slow = tsd_tcache_slowp_get(tsd);
+	uint64_t       interval = timer_scale_apply(TCACHE_GC_INTERVAL_NS);
+	uint64_t       max_wait = min_wait * 8;
+
+	nstime_init_update(&mock_time);
+	nstime_iadd(&mock_time, interval);
+	nstime_update_t *original_update = nstime_update;
+	nstime_update = tcache_gc_nstime_update;
+	/* Start on the mock clock, with no GC so far. */
+	nstime_init_zero(&tcache_slow->last_gc_time);
+	tsd_te_init(tsd);
+
+	thread_alloc_event(tsd, (size_t)min_wait);
+	uint64_t gc_time = nstime_ns(&mock_time);
+	expect_u64_eq(nstime_ns(&tcache_slow->last_gc_time), gc_time,
+	    "First check should run GC");
+	expect_u64_eq(gc_wait_left(tsd, true), min_wait,
+	    "Start with the configured wait");
+
+	nstime_iadd(&mock_time, interval / 8);
+	thread_alloc_event(tsd, (size_t)(min_wait * 4));
+	expect_u64_eq(gc_wait_left(tsd, true), min_wait * 4,
+	    "An early check should wait at most the bytes since the GC");
+	thread_dalloc_event(tsd, (size_t)(min_wait * 3));
+	expect_u64_eq(gc_wait_left(tsd, false), min_wait * 3,
+	    "Each direction should count its own bytes");
+	thread_alloc_event(tsd, (size_t)max_wait);
+	expect_u64_eq(gc_wait_left(tsd, true), max_wait, "Cap the wait");
+
+	nstime_iadd(&mock_time, interval * 3 / 4 - interval / 8);
+	uint64_t elapsed = interval * 3 / 4;
+	uint64_t bytes = min_wait * 20;
+	thread_alloc_event(tsd, (size_t)max_wait);
+	expect_u64_eq(gc_wait_left(tsd, true),
+	    bytes * (interval - elapsed) / elapsed,
+	    "Aim at the time the GC is due at the rate since the GC");
+	expect_u64_eq(nstime_ns(&tcache_slow->last_gc_time), gc_time,
+	    "No GC should run before the interval");
+
+	/* Leave some deallocation bytes pending between events. */
+	thread_dalloc_event(tsd, (size_t)(min_wait / 2));
+	uint64_t dalloc_bytes = min_wait * 3 + min_wait / 2;
+	nstime_iadd(&mock_time, interval / 4);
+	thread_alloc_event(tsd, (size_t)gc_wait_left(tsd, true));
+	gc_time = nstime_ns(&mock_time);
+	expect_u64_eq(nstime_ns(&tcache_slow->last_gc_time), gc_time,
+	    "The check at the interval should run GC");
+	expect_u64_eq(gc_wait_left(tsd, true), max_wait,
+	    "Dense traffic should wait max_wait");
+	expect_u64_eq(gc_wait_left(tsd, false), dalloc_bytes / 2,
+	    "The other direction should wait half its bytes per interval");
+
+	nstime_iadd(&mock_time, interval);
+	thread_dalloc_event(tsd, (size_t)gc_wait_left(tsd, false));
+	expect_u64_eq(nstime_ns(&tcache_slow->last_gc_time),
+	    nstime_ns(&mock_time), "Deallocation alone should run GC when due");
+	expect_u64_eq(gc_wait_left(tsd, false), min_wait,
+	    "Start a new interval at the configured wait");
+	expect_u64_eq(gc_wait_left(tsd, true), min_wait,
+	    "An idle direction should start the interval small");
+	thread_dalloc_event(tsd, (size_t)min_wait);
+	expect_u64_eq(gc_wait_left(tsd, false), min_wait,
+	    "Earlier traffic should not affect the new interval");
+
+	/* Nine minimum waits over 1.5 intervals give six per interval. */
+	nstime_iadd(&mock_time, interval * 3 / 2);
+	thread_alloc_event(tsd, (size_t)(min_wait * 9));
+	expect_u64_eq(nstime_ns(&tcache_slow->last_gc_time),
+	    nstime_ns(&mock_time), "A check after the interval should run GC");
+	expect_u64_eq(gc_wait_left(tsd, true), min_wait * 3,
+	    "Wait half the bytes per interval even when the check is late");
+
+	nstime_update = original_update;
+}
+TEST_END
+
 int
 main(void) {
-	return test_no_reentrancy(test_tcache_gc_small_remote_count_and_shuffle);
+	return test_no_reentrancy(
+	    test_tcache_gc_small_remote_count_and_shuffle, test_tcache_gc_wait);
 }
