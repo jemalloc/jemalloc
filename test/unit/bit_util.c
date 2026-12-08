@@ -283,6 +283,32 @@ TEST_BEGIN(test_popcount_llu_slow) {
 }
 TEST_END
 
+TEST_BEGIN(test_popcount_zu) {
+	TEST_POPCOUNT(size_t, zu, "zx");
+}
+TEST_END
+
+TEST_BEGIN(test_cfs_zu) {
+	size_t x = SIZE_T_MAX;
+	size_t expected = SIZE_T_MAX;
+	for (unsigned i = 0; i < sizeof(size_t) * 8; i++) {
+		expect_zu_eq(cfs_zu(&x), i, "Unexpected bit index");
+		expected ^= ZU(1) << i;
+		expect_zu_eq(x, expected, "Bit %u not cleared", i);
+	}
+
+	for (unsigned i = 0; i < sizeof(size_t) * 8; i++) {
+		for (unsigned j = 0; j < i; j++) {
+			x = (ZU(1) << i) | (ZU(1) << j);
+			expect_zu_eq(cfs_zu(&x), j, "Unexpected bit index");
+			expect_zu_eq(x, ZU(1) << i, "Unexpected bitmap");
+			expect_zu_eq(cfs_zu(&x), i, "Unexpected bit index");
+			expect_zu_eq(x, 0, "Unexpected bitmap");
+		}
+	}
+}
+TEST_END
+
 int
 main(void) {
 	return test_no_reentrancy(test_pow2_ceil_u64, test_pow2_ceil_u32,
@@ -291,5 +317,6 @@ main(void) {
 	    test_fls_lu, test_fls_llu, test_fls_u32, test_fls_u64, test_fls_zu,
 	    test_fls_u_slow, test_fls_lu_slow, test_fls_llu_slow,
 	    test_popcount_u, test_popcount_u_slow, test_popcount_lu,
-	    test_popcount_lu_slow, test_popcount_llu, test_popcount_llu_slow);
+	    test_popcount_lu_slow, test_popcount_llu, test_popcount_llu_slow,
+	    test_popcount_zu, test_cfs_zu);
 }
