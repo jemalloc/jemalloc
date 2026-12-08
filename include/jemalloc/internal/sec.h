@@ -85,15 +85,59 @@ struct sec_bin_s {
 	atomic_zu_t         ndalloc_flush;
 	atomic_zu_t         ndalloc_noflush;
 	atomic_zu_t         noverfills;
-	/* Minimum inventory since the last trim, under mtx. */
-	size_t low_water_bytes;
+	/* Saturating hit reference count [0..7] for shared clock eviction. */
+	atomic_u32_t clock_ref;
+	/*
+	 * Per-bin batched deltas flushed to sec_class_t / sec_t periodically
+	 * under bin->mtx so hot-path ops never bounce shared cachelines.
+	 */
+	ssize_t  bytes_delta;
+	uint16_t ops_batch;
+	uint16_t misses_batch;
+	uint16_t evicts_batch;
+	uint16_t lock_ops_batch;
+	uint16_t lock_cont_batch;
+	/* Total bin ops observed at the last sec_trim() pass (relaxed). */
+	atomic_zu_t last_trim_ops;
+};
+
+/*
+ * Per-size-class sharding descriptor: each size class starts at 1 active shard
+ * (zero dispersion of uncontended sizes) and grows +1 up to sec->opts.nshards
+ * independently when its own bins see sustained lock contention.
+ */
+typedef struct sec_class_s sec_class_t;
+struct sec_class_s {
+	atomic_u_t   active_nshards;
+	atomic_zu_t  lock_ops;
+	atomic_zu_t  lock_contended;
+	/* Windowed lock stats read and reset by sec_trim() for shard shrink. */
+	atomic_zu_t  trim_lock_ops;
+	atomic_zu_t  trim_lock_contended;
+	unsigned     low_cont_streak;
+	sec_bin_t   *bins;
 };
 
 typedef struct sec_s sec_t;
 struct sec_s {
-	sec_opts_t opts;
-	sec_bin_t *bins;
-	pszind_t   npsizes;
+	sec_opts_t   opts;
+	sec_bin_t   *bins;
+	sec_class_t *classes;
+	pszind_t     npsizes;
+	/*
+	 * Shared self-sizing byte budget across all active bins, with a
+	 * diminishing-returns guard (only keeps a doubling if miss rate drops
+	 * meaningfully).  Read-mostly budget_cur sits apart from counters.
+	 */
+	atomic_zu_t  budget_cur;
+	/* Optional external ceiling (e.g. from HPA allowed_dirty); 0 = none. */
+	atomic_zu_t  budget_cap;
+	JEMALLOC_ALIGNED(CACHELINE) atomic_zu_t bytes_total;
+	atomic_b_t   evicting;
+	uint32_t     clock_hand;
+	atomic_zu_t  epoch_ops;
+	atomic_zu_t  epoch_misses;
+	atomic_zu_t  epoch_evicts;
 };
 
 static inline bool
@@ -156,6 +200,11 @@ bool sec_init(tsdn_t *tsdn, sec_t *sec, base_t *base, const sec_opts_t *opts);
 void sec_flush(tsdn_t *tsdn, sec_t *sec, edata_list_active_t *to_flush);
 
 /* Detach unused inventory from bins whose locks are available. */
+static inline void
+sec_budget_cap_set(sec_t *sec, size_t cap) {
+	atomic_store_zu(&sec->budget_cap, cap, ATOMIC_RELAXED);
+}
+
 void sec_trim(tsdn_t *tsdn, sec_t *sec, edata_list_active_t *to_flush);
 
 /*

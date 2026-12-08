@@ -146,11 +146,16 @@ TEST_BEGIN(test_pac_sec_alloc_dalloc_cycle) {
 	int    flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
 	size_t alloc_size = SC_LARGE_MINCLASS;
 
-	size_t max_bytes;
+	size_t max_bytes, nshards;
 	sz = sizeof(max_bytes);
 	expect_d_eq(mallctl("opt.experimental_pac_sec_max_bytes",
 	    (void *)&max_bytes, &sz, NULL, 0), 0,
 	    "Unexpected mallctl failure");
+	sz = sizeof(nshards);
+	expect_d_eq(mallctl("opt.experimental_pac_sec_nshards",
+	    (void *)&nshards, &sz, NULL, 0), 0,
+	    "Unexpected mallctl failure");
+	max_bytes *= nshards;
 
 	size_t capacity = max_bytes / alloc_size;
 	expect_zu_gt(capacity, 0, "SEC capacity must be > 0 for this test");
@@ -352,11 +357,16 @@ TEST_BEGIN(test_pac_sec_flush_pinned) {
 
 	int flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
 	size_t alloc_size = SC_LARGE_MINCLASS;
-	size_t max_bytes;
+	size_t max_bytes, nshards;
 	sz = sizeof(max_bytes);
 	expect_d_eq(mallctl("opt.experimental_pac_sec_max_bytes",
 	    (void *)&max_bytes, &sz, NULL, 0), 0,
 	    "Unexpected mallctl failure");
+	sz = sizeof(nshards);
+	expect_d_eq(mallctl("opt.experimental_pac_sec_nshards",
+	    (void *)&nshards, &sz, NULL, 0), 0,
+	    "Unexpected mallctl failure");
+	max_bytes *= nshards;
 
 	void *p = mallocx(alloc_size, flags);
 	expect_ptr_not_null(p, "mallocx failed");
