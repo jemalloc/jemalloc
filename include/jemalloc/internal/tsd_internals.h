@@ -37,7 +37,7 @@ typedef struct prof_tdata_s prof_tdata_t;
  *     there are "semi-slow" paths like "not a sized deallocation, but can still
  *     live in the tcache".  We'll want to keep these closer to the fast-path
  *     data.
- * TSD_DATA_SLOWER: Only touched in test or debug modes, or not touched at all.
+ * TSD_DATA_SLOWER: Infrequently touched, e.g. by GC, tests, or debug checks.
  *
  * An additional concern is that the larger tcache bins won't be used (we have a
  * bin per size class, but by default only cache relatively small objects).  So
@@ -73,6 +73,7 @@ typedef void (*test_callback_t)(int *);
 	O(thread_deallocated_last_event, uint64_t, uint64_t)                   \
 	O(thread_deallocated_next_event, uint64_t, uint64_t)                   \
 	O(te_data, te_data_t, te_data_t)                                       \
+	O(tcache_gc_elapsed, uint64_t, uint64_t)                               \
 	O(prof_sample_last_event, uint64_t, uint64_t)                          \
 	O(stats_interval_last_event, uint64_t, uint64_t)                       \
 	O(prof_tdata, prof_tdata_t *, prof_tdata_t *)                          \
@@ -96,7 +97,8 @@ typedef void (*test_callback_t)(int *);
 	    /* thread_allocated_next_event */ 0,                               \
 	    /* thread_deallocated_last_event */ 0,                             \
 	    /* thread_deallocated_next_event */ 0,                             \
-	    /* te_data */ TE_DATA_INITIALIZER, /* prof_sample_last_event */ 0, \
+	    /* te_data */ TE_DATA_INITIALIZER, /* tcache_gc_elapsed */ 0,      \
+	    /* prof_sample_last_event */ 0,                                    \
 	    /* stats_interval_last_event */ 0, /* prof_tdata */ NULL,          \
 	    /* prng_state */ 0, /* san_extents_until_guard_small */ 0,         \
 	    /* san_extents_until_guard_large */ 0, /* iarena */ NULL,          \
@@ -126,10 +128,13 @@ typedef void (*test_callback_t)(int *);
 /*  O(name,			type,			nullable type) */
 #define TSD_DATA_SLOWER                                                        \
 	O(witness_tsd, witness_tsd_t, witness_tsdn_t)                          \
+	O(tcache_gc_last_alloc, uint64_t, uint64_t)                            \
+	O(tcache_gc_last_dalloc, uint64_t, uint64_t)                           \
 	MALLOC_TEST_TSD
 
 #define TSD_DATA_SLOWER_INITIALIZER                                            \
-	/* witness */ WITNESS_TSD_INITIALIZER                                  \
+	/* witness */ WITNESS_TSD_INITIALIZER,                                 \
+	    /* tcache_gc_last_alloc */ 0, /* tcache_gc_last_dalloc */ 0        \
 	/* test data */ MALLOC_TEST_TSD_INITIALIZER
 
 #define TSD_INITIALIZER                                                        \

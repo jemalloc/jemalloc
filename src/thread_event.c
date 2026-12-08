@@ -202,8 +202,7 @@ te_update_alloc_events(tsd_t *tsd, te_base_cb_t **to_trigger,
 		    == te_alloc_handlers[te_alloc_tcache_gc]->enabled());
 		if (te_update_wait(tsd, accumbytes, allow,
 		        &waits[te_alloc_tcache_gc], wait,
-		        te_alloc_handlers[te_alloc_tcache_gc],
-		        opt_tcache_gc_incr_bytes)) {
+		        te_alloc_handlers[te_alloc_tcache_gc], 0)) {
 			to_trigger[nto_trigger++] =
 			    te_alloc_handlers[te_alloc_tcache_gc];
 		}
@@ -268,8 +267,7 @@ te_update_dalloc_events(tsd_t *tsd, te_base_cb_t **to_trigger,
 		    == te_dalloc_handlers[te_dalloc_tcache_gc]->enabled());
 		if (te_update_wait(tsd, accumbytes, allow,
 		        &waits[te_dalloc_tcache_gc], wait,
-		        te_dalloc_handlers[te_dalloc_tcache_gc],
-		        opt_tcache_gc_incr_bytes)) {
+		        te_dalloc_handlers[te_dalloc_tcache_gc], 0)) {
 			to_trigger[nto_trigger++] =
 			    te_dalloc_handlers[te_dalloc_tcache_gc];
 		}
@@ -345,6 +343,28 @@ te_init(tsd_t *tsd, bool is_alloc) {
 	te_init_waits(tsd, &wait, is_alloc);
 
 	te_adjust_thresholds_impl(tsd, &ctx, wait);
+}
+
+/*
+ * Make event ev of one direction due after wait more bytes, e.g. from the
+ * handler of another event.  Waits count from the last event.
+ */
+void
+te_event_wait_set(tsd_t *tsd, bool is_alloc, unsigned ev, uint64_t wait) {
+	assert(ev < (is_alloc ? (unsigned)te_alloc_count
+	                      : (unsigned)te_dalloc_count));
+	assert(wait > 0);
+	te_ctx_t ctx;
+	te_ctx_get(tsd, &ctx, is_alloc);
+	uint64_t *waits = is_alloc ? tsd_te_datap_get_unsafe(tsd)->alloc_wait
+	                           : tsd_te_datap_get_unsafe(tsd)->dalloc_wait;
+	uint64_t  last = te_ctx_last_event_get(&ctx);
+	/* The subtraction is intentionally susceptible to underflow. */
+	waits[ev] = te_ctx_current_bytes_get(&ctx) - last + wait;
+	uint64_t next = te_next_event_compute(tsd, is_alloc);
+	te_ctx_next_event_set(tsd, &ctx,
+	    last + (next <= TE_MAX_INTERVAL ? next : TE_MAX_INTERVAL));
+	te_assert_invariants(tsd);
 }
 
 void

@@ -156,9 +156,9 @@ te_base_cb_t *te_alloc_handlers[te_alloc_count] = {
     &user_alloc_handler0, &user_alloc_handler1, &user_alloc_handler2,
     &user_alloc_handler3};
 
-te_base_cb_t *te_dalloc_handlers[te_dalloc_count] = {&tcache_gc_te_handler,
-    &user_dalloc_handler0, &user_dalloc_handler1, &user_dalloc_handler2,
-    &user_dalloc_handler3};
+te_base_cb_t *te_dalloc_handlers[te_dalloc_count] = {
+    &tcache_gc_dalloc_te_handler, &user_dalloc_handler0, &user_dalloc_handler1,
+    &user_dalloc_handler2, &user_dalloc_handler3};
 
 static inline bool
 te_update_tsd(tsd_t *tsd, uint64_t new_wait, size_t ue_idx, bool is_alloc) {
