@@ -2433,6 +2433,35 @@ TEST_BEGIN(test_thread_peak) {
 }
 TEST_END
 
+TEST_BEGIN(test_thread_peak_reset_below_peak) {
+	test_skip_if(!config_stats);
+
+	size_t   page = 4096;
+	size_t   nallocs = 256;
+	void    *ptrs[256];
+	uint64_t peak;
+	size_t   sz = sizeof(peak);
+
+	expect_d_eq(mallctl("thread.peak.reset", NULL, NULL, NULL, 0), 0, "");
+	free(mallocx(8 * 1024 * 1024, 0));
+	/* Allocate far below the peak, so that the next wait may be long. */
+	for (size_t i = 0; i < nallocs; i++) {
+		free(mallocx(page, 0));
+	}
+	expect_d_eq(mallctl("thread.peak.reset", NULL, NULL, NULL, 0), 0, "");
+	for (size_t i = 0; i < nallocs; i++) {
+		ptrs[i] = mallocx(page, 0);
+	}
+	for (size_t i = 0; i < nallocs; i++) {
+		free(ptrs[i]);
+	}
+	expect_d_eq(mallctl("thread.peak.read", &peak, &sz, NULL, 0), 0, "");
+	/* The thread made a new peak after the reset and freed it before the read. */
+	expect_u64_ge(peak + 64 * 1024, nallocx(page, 0) * nallocs,
+	    "Missed the peak after a reset");
+}
+TEST_END
+
 static unsigned nuser_thread_event_cb_calls;
 static void
 user_thread_event_cb(bool is_alloc, uint64_t tallocated, uint64_t tdallocated) {
@@ -2504,5 +2533,5 @@ main(void) {
 	    test_prof_active, test_stats_arenas,
 	    test_stats_mutexes_reset_hpa, test_stats_arenas_hpa_shard_counters,
 	    test_stats_arenas_hpa_shard_slabs, test_thread_idle, test_thread_peak,
-	    test_thread_event_hook);
+	    test_thread_peak_reset_below_peak, test_thread_event_hook);
 }

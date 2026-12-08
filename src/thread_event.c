@@ -235,7 +235,7 @@ te_update_alloc_events(tsd_t *tsd, te_base_cb_t **to_trigger,
 #ifdef JEMALLOC_STATS
 	assert(te_enabled_yes == te_alloc_handlers[te_alloc_peak]->enabled());
 	if (te_update_wait(tsd, accumbytes, allow, &waits[te_alloc_peak], wait,
-	        te_alloc_handlers[te_alloc_peak], PEAK_EVENT_WAIT)) {
+	        te_alloc_handlers[te_alloc_peak], 0)) {
 		to_trigger[nto_trigger++] = te_alloc_handlers[te_alloc_peak];
 	}
 
