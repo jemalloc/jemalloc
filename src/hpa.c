@@ -94,6 +94,7 @@ hpa_shard_init(tsdn_t *tsdn, hpa_shard_t *shard, hpa_central_t *central,
 
 	shard->npending_purge = 0;
 	nstime_init_zero(&shard->last_purge);
+	nstime_init_zero(&shard->last_sec_trim);
 	nstime_init_zero(&shard->last_time_work_attempted);
 
 	shard->stats.npurge_passes = 0;
@@ -601,6 +602,36 @@ hpa_update_time_work_attempted(tsdn_t *tsdn, hpa_shard_t *shard) {
  * Execution of deferred work is forced if it's triggered by an explicit
  * hpa_shard_do_deferred_work() call.
  */
+#define MIN_SEC_TRIM_INTERVAL_MS 5000
+
+static void
+hpa_shard_maybe_trim_sec_locked(tsdn_t *tsdn, hpa_shard_t *shard) {
+	malloc_mutex_assert_owner(tsdn, &shard->mtx);
+	uint64_t trim_interval_ms =
+	    shard->opts.min_purge_interval_ms > MIN_SEC_TRIM_INTERVAL_MS
+	        ? (uint64_t)shard->opts.min_purge_interval_ms
+	        : MIN_SEC_TRIM_INTERVAL_MS;
+	if (nstime_ns(&shard->last_sec_trim) != 0
+	    && shard->central->hooks.ms_since(&shard->last_sec_trim)
+	        < trim_interval_ms) {
+		return;
+	}
+	shard->central->hooks.curtime(
+	    &shard->last_sec_trim, /* first_reading */ true);
+	/*
+	 * No need to hold the HPA shard lock while collecting extents to flush.
+	 */
+	edata_list_active_t to_flush;
+	malloc_mutex_unlock(tsdn, &shard->mtx);
+	edata_list_active_init(&to_flush);
+	sec_trim(tsdn, &shard->sec, &to_flush);
+	if (!edata_list_active_empty(&to_flush)) {
+		bool generated;
+		hpa_dalloc_batch(tsdn, shard, &to_flush, &generated);
+	}
+	malloc_mutex_lock(tsdn, &shard->mtx);
+}
+
 static void
 hpa_shard_maybe_do_deferred_work(
     tsdn_t *tsdn, hpa_shard_t *shard, bool forced) {
@@ -610,17 +641,8 @@ hpa_shard_maybe_do_deferred_work(
 	}
 
 	if (forced && shard->opts.deferral_allowed
-	    && shard->sec.opts.experimental_trim && sec_is_used(&shard->sec)) {
-		/* No need to hold the HPA shard lock while collecting extents to flush. */
-		edata_list_active_t to_flush;
-		malloc_mutex_unlock(tsdn, &shard->mtx);
-		edata_list_active_init(&to_flush);
-		sec_trim(tsdn, &shard->sec, &to_flush);
-		if (!edata_list_active_empty(&to_flush)) {
-			bool generated;
-			hpa_dalloc_batch(tsdn, shard, &to_flush, &generated);
-		}
-		malloc_mutex_lock(tsdn, &shard->mtx);
+	    && sec_is_used(&shard->sec)) {
+		hpa_shard_maybe_trim_sec_locked(tsdn, shard);
 	}
 	hpa_update_time_work_attempted(tsdn, shard);
 
