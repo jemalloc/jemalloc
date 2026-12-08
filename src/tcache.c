@@ -29,8 +29,8 @@ bool opt_tcache = true;
 size_t opt_tcache_max = ((size_t)1) << 15;
 
 /*
- * Number of allocation bytes between tcache incremental GCs.  Again, this
- * default just seems to work well; more tuning is possible.
+ * Minimum number of bytes between tcache GC checks in each direction.  See
+ * tcache_gc_plan().
  */
 size_t opt_tcache_gc_incr_bytes = 65536;
 
@@ -355,9 +355,46 @@ tcache_try_gc_bin(
 	return ret;
 }
 
+/*
+ * Plan each direction's next check from its traffic since the last GC.
+ * At a GC, wait for half an interval's worth of traffic.  At an early
+ * check, aim for the end of the interval, but wait at most the bytes
+ * already seen.  Limit the wait to 8 times the minimum so a sudden
+ * slowdown doesn't delay the next GC too long.
+ */
+static uint64_t
+tcache_gc_plan(tsd_t *tsd, bool is_alloc, uint64_t elapsed, uint64_t interval) {
+	uint64_t min_wait = opt_tcache_gc_incr_bytes;
+	if (min_wait >= TE_MAX_INTERVAL) {
+		return min_wait;
+	}
+	uint64_t max_wait = min_wait <= TE_MAX_INTERVAL / 8 ? min_wait * 8
+	                                                    : TE_MAX_INTERVAL;
+
+	/* The subtractions are intentionally susceptible to underflow. */
+	uint64_t bytes = is_alloc
+	    ? tsd_thread_allocated_get(tsd) - tsd_tcache_gc_last_alloc_get(tsd)
+	    : tsd_thread_deallocated_get(tsd)
+	        - tsd_tcache_gc_last_dalloc_get(tsd);
+	uint64_t window = elapsed >= interval ? interval : interval - elapsed;
+	uint64_t wait = bytes;
+	if (window < elapsed) {
+		/* Approximate the rate if the product would overflow. */
+		wait = bytes <= UINT64_MAX / window
+		    ? bytes * window / elapsed
+		    : bytes / (elapsed / window);
+	}
+	if (elapsed >= interval) {
+		wait >>= 1;
+	}
+	if (wait > max_wait) {
+		return max_wait;
+	}
+	return wait > min_wait ? wait : min_wait;
+}
+
 static uint64_t
 tcache_gc_event(tsd_t *tsd, bool is_alloc) {
-	(void)is_alloc;
 	tcache_t *tcache = tcache_get(tsd);
 	if (tcache == NULL) {
 		return 0;
@@ -366,11 +403,22 @@ tcache_gc_event(tsd_t *tsd, bool is_alloc) {
 	tcache_slow_t *tcache_slow = tsd_tcache_slowp_get(tsd);
 	assert(tcache_slow != NULL);
 
+	uint64_t interval = timer_scale_apply(TCACHE_GC_INTERVAL_NS);
 	uint64_t elapsed = nstime_ns_since(&tcache_slow->last_gc_time);
-	if (elapsed < timer_scale_apply(TCACHE_GC_INTERVAL_NS)) {
-		return 0;
+	uint64_t wait = tcache_gc_plan(tsd, is_alloc, elapsed, interval);
+	/* The scheduler has already set the minimum wait. */
+	uint64_t ret = wait == opt_tcache_gc_incr_bytes ? 0 : wait;
+	if (elapsed < interval) {
+		return ret;
 	}
 	nstime_iadd(&tcache_slow->last_gc_time, elapsed);
+
+	/* Replan the other direction before resetting both byte counts. */
+	uint64_t other_wait = tcache_gc_plan(tsd, !is_alloc, elapsed, interval);
+	te_event_wait_set(tsd, !is_alloc,
+	    is_alloc ? te_dalloc_tcache_gc : te_alloc_tcache_gc, other_wait);
+	tsd_tcache_gc_last_alloc_set(tsd, tsd_thread_allocated_get(tsd));
+	tsd_tcache_gc_last_dalloc_set(tsd, tsd_thread_deallocated_get(tsd));
 
 	unsigned gc_small_nbins = 0, gc_large_nbins = 0;
 	unsigned tcache_nbins = tcache_nbins_get(tcache_slow);
@@ -394,7 +442,7 @@ tcache_gc_event(tsd_t *tsd, bool is_alloc) {
 	tcache_slow->next_gc_bin_small = szind_small;
 
 	if (tcache_nbins <= SC_NBINS) {
-		return 0;
+		return ret;
 	}
 
 	/* Flush at most TCACHE_GC_LARGE_NBINS_MAX large bins at a time. */
@@ -410,7 +458,7 @@ tcache_gc_event(tsd_t *tsd, bool is_alloc) {
 		}
 	}
 	tcache_slow->next_gc_bin_large = szind_large;
-	return 0;
+	return ret;
 }
 
 void *
@@ -782,6 +830,8 @@ tsd_tcache_data_init_impl(
 	}
 
 	tcache_init(tsd, tcache_slow, tcache, mem, tcache_bin_info);
+	tsd_tcache_gc_last_alloc_set(tsd, tsd_thread_allocated_get(tsd));
+	tsd_tcache_gc_last_dalloc_set(tsd, tsd_thread_deallocated_get(tsd));
 	/*
 	 * Initialization is a bit tricky here.  After malloc init is done, all
 	 * threads can rely on arena_choose and associate tcache accordingly.
