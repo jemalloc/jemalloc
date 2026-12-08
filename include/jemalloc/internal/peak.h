@@ -22,12 +22,19 @@ peak_max(peak_t *peak) {
 	return peak->cur_max;
 }
 
-static inline void
+/*
+ * Raises the peak if net allocation exceeds it.  Returns the headroom: how far
+ * net allocation is below the peak, or 0 when it is at or above the peak.
+ */
+static inline uint64_t
 peak_update(peak_t *peak, uint64_t alloc, uint64_t dalloc) {
-	int64_t candidate_max = (int64_t)(alloc - dalloc - peak->adjustment);
-	if (candidate_max > (int64_t)peak->cur_max) {
-		peak->cur_max = candidate_max;
+	int64_t net = (int64_t)(alloc - dalloc - peak->adjustment);
+	if (net >= (int64_t)peak->cur_max) {
+		peak->cur_max = (uint64_t)net;
+		return 0;
 	}
+	/* Unsigned subtraction avoids signed overflow when net is negative. */
+	return peak->cur_max - (uint64_t)net;
 }
 
 /* Resets the counter to zero; all peaks are now relative to this point. */

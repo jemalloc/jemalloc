@@ -2406,6 +2406,25 @@ TEST_BEGIN(test_thread_peak) {
 	expect_d_eq(err, 0, "");
 	expect_u64_ge(peak, big_size, "Missed a peak change.");
 
+	/* Exceed the peak after a long wait below it. */
+	ptr = mallocx(big_size / 2, 0);
+	free(mallocx(big_size, 0));
+	free(ptr);
+	err = mallctl("thread.peak.read", &peak, &sz, NULL, 0);
+	expect_d_eq(err, 0, "");
+	expect_u64_ge(peak, big_size + big_size / 2,
+	    "Missed a peak after a long wait");
+
+	/* Schedule a long wait below the peak, then reset it. */
+	size_t new_peak = big_size / 10;
+	free(mallocx(new_peak, 0));
+	err = mallctl("thread.peak.reset", NULL, NULL, NULL, 0);
+	expect_d_eq(err, 0, "");
+	free(mallocx(new_peak, 0));
+	err = mallctl("thread.peak.read", &peak, &sz, NULL, 0);
+	expect_d_eq(err, 0, "");
+	expect_u64_ge(peak, new_peak, "Missed a peak after reset");
+
 	/* Allocate big_size, but using small allocations. */
 	size_t nallocs = big_size / small_size;
 	void **ptrs = calloc(nallocs, sizeof(void *));

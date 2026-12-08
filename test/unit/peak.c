@@ -39,7 +39,26 @@ TEST_BEGIN(test_peak) {
 }
 TEST_END
 
+TEST_BEGIN(test_peak_update_headroom) {
+	peak_t peak = PEAK_INITIALIZER;
+	expect_u64_eq(0, peak_update(&peak, 100, 0), "Above the peak");
+	expect_u64_eq(0, peak_update(&peak, 100, 0), "At the peak");
+	expect_u64_eq(30, peak_update(&peak, 100, 30), "Below the peak");
+	expect_u64_eq(150, peak_update(&peak, 100, 150), "Net negative");
+	/* Allocating exactly the headroom gets back to the peak. */
+	expect_u64_eq(0, peak_update(&peak, 250, 150), "Back at the peak");
+	expect_u64_eq(100, peak_max(&peak), "Peak shouldn't have changed");
+
+	/* Headroom is relative to the last set_zero call. */
+	peak_set_zero(&peak, 300, 200);
+	expect_u64_eq(0, peak_update(&peak, 300, 200), "At the new zero");
+	expect_u64_eq(50, peak_update(&peak, 300, 250), "Below the new zero");
+	peak_set_zero(&peak, 600, 700);
+	expect_u64_eq(50, peak_update(&peak, 600, 750), "Below the new zero");
+}
+TEST_END
+
 int
 main(void) {
-	return test_no_reentrancy(test_peak);
+	return test_no_reentrancy(test_peak, test_peak_update_headroom);
 }
