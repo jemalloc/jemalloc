@@ -110,6 +110,17 @@ thd_start_reincarnated(void *arg) {
 	free(p);
 	expect_u_eq(tsd_state_get(tsd), tsd_state_reincarnated,
 	    "TSD state should be reincarnated\n");
+	/* An unchanged write must not invoke a TSD field setter here. */
+	bool disabled = false;
+	bool enabled = true;
+	size_t enabled_sz = sizeof(enabled);
+	expect_d_eq(mallctl("thread.tcache.enabled", &enabled, &enabled_sz,
+	    &disabled, sizeof(disabled)), 0, "No-op write should succeed");
+	expect_false(enabled, "The old enabled setting should be false");
+	expect_false(tsd_tcache_enabled_get(tsd),
+	    "The no-op write should leave the tcache disabled");
+	expect_ptr_null(tsd_tcache_slowp_get(tsd)->arena,
+	    "The no-op write should not register the tcache with an arena");
 	p = mallocx(1, MALLOCX_TCACHE_NONE);
 	expect_ptr_not_null(p, "Unexpected malloc() failure");
 	expect_ptr_null(*tsd_arenap_get_unsafe(tsd),
