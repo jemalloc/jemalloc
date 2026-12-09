@@ -895,6 +895,9 @@ tsd_tcache_enabled_data_init(tsd_t *tsd) {
 void
 tcache_enabled_set(tsd_t *tsd, bool enabled) {
 	bool was_enabled = tsd_tcache_enabled_get(tsd);
+	if (was_enabled == enabled) {
+		return;
+	}
 
 	if (!was_enabled && enabled) {
 		if (tsd_tcache_data_init(
