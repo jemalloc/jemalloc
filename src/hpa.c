@@ -92,6 +92,9 @@ hpa_shard_init(tsdn_t *tsdn, hpa_shard_t *shard, hpa_central_t *central,
 
 	shard->opts = *opts;
 
+	shard->shared_dirty = NULL;
+	shard->synced_nactive = 0;
+	shard->synced_ndirty = 0;
 	shard->npending_purge = 0;
 	nstime_init_zero(&shard->last_purge);
 	nstime_init_zero(&shard->last_time_work_attempted);
@@ -243,6 +246,43 @@ hpa_ndirty_max(tsdn_t *tsdn, hpa_shard_t *shard) {
 	    psset_nactive(&shard->psset), shard->opts.dirty_mult);
 }
 
+static inline void
+hpa_shard_sync_shared_dirty_locked(tsdn_t *tsdn, hpa_shard_t *shard) {
+	malloc_mutex_assert_owner(tsdn, &shard->mtx);
+	if (shard->shared_dirty == NULL) {
+		return;
+	}
+	size_t cur_active = psset_nactive(&shard->psset);
+	size_t cur_dirty = hpa_adjusted_ndirty(tsdn, shard);
+	if (cur_active != shard->synced_nactive) {
+		atomic_fetch_add_zu(&shard->shared_dirty->total_nactive,
+		    cur_active - shard->synced_nactive, ATOMIC_RELAXED);
+		shard->synced_nactive = cur_active;
+	}
+	if (cur_dirty != shard->synced_ndirty) {
+		atomic_fetch_add_zu(&shard->shared_dirty->total_ndirty,
+		    cur_dirty - shard->synced_ndirty, ATOMIC_RELAXED);
+		shard->synced_ndirty = cur_dirty;
+	}
+}
+
+static bool
+hpa_shared_dirty_exceeded(
+    tsdn_t *tsdn, hpa_shard_t *shard, size_t extra_dirty) {
+	malloc_mutex_assert_owner(tsdn, &shard->mtx);
+	assert(shard->shared_dirty != NULL);
+	if (shard->opts.dirty_mult == (fxp_t)-1) {
+		return false;
+	}
+	hpa_shard_sync_shared_dirty_locked(tsdn, shard);
+	size_t g_active = atomic_load_zu(
+	    &shard->shared_dirty->total_nactive, ATOMIC_RELAXED);
+	size_t g_dirty = atomic_load_zu(
+	    &shard->shared_dirty->total_ndirty, ATOMIC_RELAXED);
+	size_t g_max = fxp_mul_frac(g_active, shard->opts.dirty_mult);
+	return g_dirty + extra_dirty > g_max;
+}
+
 static bool
 hpa_hugify_blocked_by_ndirty(tsdn_t *tsdn, hpa_shard_t *shard) {
 	malloc_mutex_assert_owner(tsdn, &shard->mtx);
@@ -250,8 +290,11 @@ hpa_hugify_blocked_by_ndirty(tsdn_t *tsdn, hpa_shard_t *shard) {
 	if (to_hugify == NULL) {
 		return false;
 	}
-	return hpa_adjusted_ndirty(tsdn, shard)
-	    + hpdata_nretained_get(to_hugify)
+	size_t nretained = hpdata_nretained_get(to_hugify);
+	if (shard->shared_dirty != NULL) {
+		return hpa_shared_dirty_exceeded(tsdn, shard, nretained);
+	}
+	return hpa_adjusted_ndirty(tsdn, shard) + nretained
 	    > hpa_ndirty_max(tsdn, shard);
 }
 
@@ -262,7 +305,15 @@ hpa_should_purge(tsdn_t *tsdn, hpa_shard_t *shard) {
 	if (ps == NULL) {
 		return false;
 	}
-	if (hpa_adjusted_ndirty(tsdn, shard) > hpa_ndirty_max(tsdn, shard)) {
+	if (shard->shared_dirty != NULL) {
+		if (hpa_shared_dirty_exceeded(tsdn, shard, 0)
+		    && (hpa_adjusted_ndirty(tsdn, shard)
+		            > hpa_ndirty_max(tsdn, shard)
+		        || hpdata_empty(ps))) {
+			return true;
+		}
+	} else if (hpa_adjusted_ndirty(tsdn, shard)
+	    > hpa_ndirty_max(tsdn, shard)) {
 		return true;
 	}
 	if (hpa_hugify_blocked_by_ndirty(tsdn, shard)) {
@@ -605,6 +656,7 @@ static void
 hpa_shard_maybe_do_deferred_work(
     tsdn_t *tsdn, hpa_shard_t *shard, bool forced) {
 	malloc_mutex_assert_owner(tsdn, &shard->mtx);
+	hpa_shard_sync_shared_dirty_locked(tsdn, shard);
 	if (!forced && shard->opts.deferral_allowed) {
 		return;
 	}
@@ -655,6 +707,7 @@ hpa_shard_maybe_do_deferred_work(
 		malloc_mutex_assert_owner(tsdn, &shard->mtx);
 		nops++;
 	}
+	hpa_shard_sync_shared_dirty_locked(tsdn, shard);
 }
 
 static edata_t *
@@ -1284,6 +1337,18 @@ hpa_shard_destroy(tsdn_t *tsdn, hpa_shard_t *shard) {
 		assert(hpdata_empty(ps));
 		psset_remove(&shard->psset, ps);
 		shard->central->hooks.unmap(hpdata_addr_get(ps), HUGEPAGE);
+	}
+	if (shard->shared_dirty != NULL) {
+		if (shard->synced_nactive != 0) {
+			atomic_fetch_sub_zu(&shard->shared_dirty->total_nactive,
+			    shard->synced_nactive, ATOMIC_RELAXED);
+			shard->synced_nactive = 0;
+		}
+		if (shard->synced_ndirty != 0) {
+			atomic_fetch_sub_zu(&shard->shared_dirty->total_ndirty,
+			    shard->synced_ndirty, ATOMIC_RELAXED);
+			shard->synced_ndirty = 0;
+		}
 	}
 }
 

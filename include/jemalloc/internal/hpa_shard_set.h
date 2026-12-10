@@ -94,6 +94,9 @@ struct hpa_shard_sets_s {
 	emap_t *emap;
 	edata_cache_t *edata_cache;
 
+	/* Aggregate active/dirty pages across all shards of all sets. */
+	hpa_shared_dirty_t shared_dirty;
+
 	hpa_shard_set_t sets[HPA_SHARD_SET_NBANDS];
 };
 

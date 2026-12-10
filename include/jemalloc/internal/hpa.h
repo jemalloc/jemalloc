@@ -114,6 +114,12 @@ struct hpa_shard_stats_s {
 	sec_stats_t                  secstats;
 };
 
+typedef struct hpa_shared_dirty_s hpa_shared_dirty_t;
+struct hpa_shared_dirty_s {
+	atomic_zu_t total_nactive;
+	atomic_zu_t total_ndirty;
+};
+
 typedef struct hpa_shard_s hpa_shard_t;
 struct hpa_shard_s {
 	/* The central allocator we get our hugepages from. */
@@ -155,6 +161,16 @@ struct hpa_shard_s {
 
 	/* The configuration choices for this hpa shard. */
 	hpa_shard_opts_t opts;
+
+	/*
+	 * Optional shared active/dirty page totals across an hpa_shard_sets_t,
+	 * used to gate purging against the aggregate dirty_mult budget across
+	 * sets so small churny sets can borrow unused headroom from quiet sets.
+	 */
+	hpa_shared_dirty_t *shared_dirty;
+	/* Last nactive/ndirty values synced into shared_dirty, under mtx. */
+	size_t synced_nactive;
+	size_t synced_ndirty;
 
 	/*
 	 * How many pages have we started but not yet finished purging in this
