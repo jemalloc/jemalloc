@@ -1310,13 +1310,6 @@ arenas_i_impl(tsd_t *tsd, size_t i, bool compat, bool init) {
 	return ret;
 }
 
-static ctl_arena_t *
-arenas_i(size_t i) {
-	ctl_arena_t *ret = arenas_i_impl(tsd_fetch(), i, true, false);
-	assert(ret != NULL);
-	return ret;
-}
-
 static void
 ctl_arena_clear(ctl_arena_t *ctl_arena) {
 	ctl_arena->nthreads = 0;
@@ -1329,6 +1322,21 @@ ctl_arena_clear(ctl_arena_t *ctl_arena) {
 	if (config_stats) {
 		memset(ctl_arena->astats, 0, sizeof(*(ctl_arena->astats)));
 	}
+}
+
+static ctl_arena_t *
+arenas_i(size_t i) {
+	tsd_t       *tsd = tsd_fetch();
+	ctl_arena_t *ret = arenas_i_impl(tsd, i, true, false);
+	if (ret == NULL) {
+		ret = arenas_i_impl(tsd, i, false, true);
+		if (ret != NULL) {
+			ctl_arena_clear(ret);
+			ret->initialized = false;
+		}
+	}
+	assert(ret != NULL);
+	return ret;
 }
 
 static void
@@ -1758,13 +1766,18 @@ ctl_refresh(tsdn_t *tsdn) {
 	}
 
 	for (unsigned i = 0; i < narenas; i++) {
-		ctl_arena_t *ctl_arena = arenas_i(i);
-		bool         initialized = (tarenas[i] != NULL);
-
-		ctl_arena->initialized = initialized;
+		bool initialized = (tarenas[i] != NULL);
 		if (initialized) {
+			ctl_arena_t *ctl_arena = arenas_i(i);
+			ctl_arena->initialized = true;
 			ctl_arena_refresh(
 			    tsdn, tarenas[i], ctl_sarena, i, false);
+		} else {
+			ctl_arena_t *ctl_arena = arenas_i_impl(
+			    tsdn_tsd(tsdn), i, false, false);
+			if (ctl_arena != NULL) {
+				ctl_arena->initialized = false;
+			}
 		}
 	}
 
@@ -1897,7 +1910,8 @@ ctl_init(tsd_t *tsd) {
 
 		ctl_arenas->narenas = narenas_total_get();
 		for (i = 0; i < ctl_arenas->narenas; i++) {
-			if (arenas_i_impl(tsd, i, false, true) == NULL) {
+			if (arena_get(tsdn, i, false) != NULL
+			    && arenas_i_impl(tsd, i, false, true) == NULL) {
 				ret = true;
 				goto label_return;
 			}
@@ -3071,7 +3085,9 @@ arena_i_initialized_ctl(tsd_t *tsd, const size_t *mib, size_t miblen,
 	}
 	if (ret == 0) {
 		malloc_mutex_lock(tsdn, &ctl_mtx);
-		initialized = arenas_i(arena_ind)->initialized;
+		ctl_arena_t *ctl_arena = arenas_i_impl(
+		    tsd, arena_ind, true, false);
+		initialized = (ctl_arena != NULL && ctl_arena->initialized);
 		malloc_mutex_unlock(tsdn, &ctl_mtx);
 
 		ret = ctl_read(oldp, oldlenp, &initialized, sizeof(initialized));
