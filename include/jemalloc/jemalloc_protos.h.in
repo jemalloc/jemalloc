@@ -66,6 +66,15 @@ JEMALLOC_EXPORT size_t JEMALLOC_NOTHROW	@je_@malloc_size(
     const void *ptr);
 #endif
 
+JEMALLOC_EXPORT int JEMALLOC_NOTHROW	@je_@jemalloc_runtime_version_major(
+    void);
+JEMALLOC_EXPORT int JEMALLOC_NOTHROW	@je_@jemalloc_runtime_version_minor(
+    void);
+JEMALLOC_EXPORT int JEMALLOC_NOTHROW	@je_@jemalloc_runtime_version_bugfix(
+    void);
+JEMALLOC_EXPORT const char	JEMALLOC_NOTHROW
+    *@je_@jemalloc_runtime_version(void);
+
 #ifdef JEMALLOC_OVERRIDE_MEMALIGN
 JEMALLOC_EXPORT JEMALLOC_ALLOCATOR JEMALLOC_RESTRICT_RETURN
     void JEMALLOC_SYS_NOTHROW	*@je_@memalign(size_t alignment, size_t size)

@@ -2419,6 +2419,26 @@ je_malloc_size(const void *ptr) {
 }
 #endif
 
+JEMALLOC_EXPORT int JEMALLOC_NOTHROW
+je_jemalloc_runtime_version_major(void) {
+	return JEMALLOC_VERSION_MAJOR;
+}
+
+JEMALLOC_EXPORT int JEMALLOC_NOTHROW
+je_jemalloc_runtime_version_minor(void) {
+	return JEMALLOC_VERSION_MINOR;
+}
+
+JEMALLOC_EXPORT int JEMALLOC_NOTHROW
+je_jemalloc_runtime_version_bugfix(void) {
+	return JEMALLOC_VERSION_BUGFIX;
+}
+
+JEMALLOC_EXPORT const char *JEMALLOC_NOTHROW
+je_jemalloc_runtime_version(void) {
+	return JEMALLOC_VERSION;
+}
+
 /*
  * End non-standard functions.
  */
