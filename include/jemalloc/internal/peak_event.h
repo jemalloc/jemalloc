@@ -10,6 +10,10 @@
  * option for now; we don't want to bind ourselves too tightly to any particular
  * performance requirements for small values, or guarantee that we'll even be
  * able to provide fine-grained accuracy.
+ *
+ * Only allocation updates the peak.  Deallocation cannot raise it, and
+ * between two updates a thread allocates less than PEAK_EVENT_WAIT bytes, so
+ * the recorded peak stays within that of the actual one.
  */
 #define PEAK_EVENT_WAIT (64 * 1024)
 

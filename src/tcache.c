@@ -29,8 +29,8 @@ bool opt_tcache = true;
 size_t opt_tcache_max = ((size_t)1) << 15;
 
 /*
- * Number of allocation bytes between tcache incremental GCs.  Again, this
- * default just seems to work well; more tuning is possible.
+ * Minimum number of bytes between tcache GC checks in each direction; see
+ * tcache_gc_plan().
  */
 size_t opt_tcache_gc_incr_bytes = 65536;
 
@@ -77,9 +77,78 @@ tcache_salloc(tsdn_t *tsdn, const void *ptr) {
 	return arena_salloc(tsdn, ptr);
 }
 
+/* Bytes of one direction since the last GC. */
+static uint64_t
+tcache_gc_bytes(tsd_t *tsd, bool is_alloc) {
+	/* The subtractions are intentionally susceptible to underflow. */
+	if (is_alloc) {
+		return tsd_thread_allocated_get(tsd)
+		    - tsd_tcache_gc_last_alloc_get(tsd);
+	}
+	return tsd_thread_deallocated_get(tsd)
+	    - tsd_tcache_gc_last_dalloc_get(tsd);
+}
+
+/*
+ * The time-gated GC runs at most once per interval, and each check for it
+ * leaves the inline fast paths, so each direction plans its next check from
+ * its own traffic, elapsed ns after the last GC.  At a GC, a direction that
+ * moved at least max_wait per interval checks again after max_wait, once per
+ * interval at that rate.  Slower traffic may come in short bursts, so it
+ * checks after min_wait, and a long wait does not carry the next GC past a
+ * burst.  An earlier check aims at the time the GC is due at the rate since
+ * the last GC, but waits at most the bytes seen since then.
+ */
+static uint64_t
+tcache_gc_plan(tsd_t *tsd, bool is_alloc, uint64_t elapsed, uint64_t interval) {
+	uint64_t min_wait = opt_tcache_gc_incr_bytes;
+	uint64_t max_wait = min_wait <= TE_MAX_INTERVAL / 16 ? min_wait * 16
+	                                                     : TE_MAX_INTERVAL;
+	uint64_t bytes = tcache_gc_bytes(tsd, is_alloc);
+	uint64_t wait;
+	if (elapsed >= interval) {
+		/* This direction's bytes per interval since the last GC. */
+		uint64_t per_interval = bytes <= UINT64_MAX / interval
+		    ? bytes * interval / elapsed
+		    : bytes / (elapsed / interval);
+		wait = per_interval >= max_wait ? max_wait : min_wait;
+	} else {
+		/* At the rate since the GC, for the rest of the interval. */
+		uint64_t left = interval - elapsed;
+		wait = bytes;
+		if (elapsed > 0 && bytes <= UINT64_MAX / left
+		    && bytes * left / elapsed < bytes) {
+			wait = bytes * left / elapsed;
+		}
+	}
+	wait = wait < max_wait ? wait : max_wait;
+	return wait > min_wait ? wait : min_wait;
+}
+
+/*
+ * The scheduler asks for the next wait before it runs the handler, so the
+ * clock is read and the GC decided here.
+ */
+static uint64_t
+tcache_gc_event_wait(tsd_t *tsd, bool is_alloc) {
+	tcache_slow_t *tcache_slow = tcache_slow_get(tsd);
+	if (tcache_slow == NULL) {
+		return opt_tcache_gc_incr_bytes;
+	}
+	uint64_t interval = timer_scale_apply(TCACHE_GC_INTERVAL_NS);
+	uint64_t elapsed = nstime_ns_since(&tcache_slow->last_gc_time);
+	tsd_tcache_gc_elapsed_set(tsd, elapsed >= interval ? elapsed : 0);
+	return tcache_gc_plan(tsd, is_alloc, elapsed, interval);
+}
+
 static uint64_t
 tcache_gc_new_event_wait(tsd_t *tsd) {
-	return opt_tcache_gc_incr_bytes;
+	return tcache_gc_event_wait(tsd, /* is_alloc */ true);
+}
+
+static uint64_t
+tcache_gc_dalloc_new_event_wait(tsd_t *tsd) {
+	return tcache_gc_event_wait(tsd, /* is_alloc */ false);
 }
 
 static uint64_t
@@ -356,20 +425,33 @@ tcache_try_gc_bin(
 }
 
 static void
-tcache_gc_event(tsd_t *tsd) {
+tcache_gc_event(tsd_t *tsd, bool is_alloc) {
 	tcache_t *tcache = tcache_get(tsd);
 	if (tcache == NULL) {
+		return;
+	}
+	/* tcache_gc_event_wait() read the clock for this event. */
+	uint64_t elapsed = tsd_tcache_gc_elapsed_get(tsd);
+	if (elapsed == 0) {
 		return;
 	}
 
 	tcache_slow_t *tcache_slow = tsd_tcache_slowp_get(tsd);
 	assert(tcache_slow != NULL);
-
-	uint64_t elapsed = nstime_ns_since(&tcache_slow->last_gc_time);
-	if (elapsed < timer_scale_apply(TCACHE_GC_INTERVAL_NS)) {
-		return;
-	}
 	nstime_iadd(&tcache_slow->last_gc_time, elapsed);
+	/*
+	 * Plan the other direction for the next interval as well, so that its
+	 * pending check does not come right after this GC.
+	 */
+	uint64_t wait = tcache_gc_plan(
+	    tsd, !is_alloc, elapsed, timer_scale_apply(TCACHE_GC_INTERVAL_NS));
+	if (is_alloc) {
+		te_event_wait_set(tsd, false, te_dalloc_tcache_gc, wait);
+	} else {
+		te_event_wait_set(tsd, true, te_alloc_tcache_gc, wait);
+	}
+	tsd_tcache_gc_last_alloc_set(tsd, tsd_thread_allocated_get(tsd));
+	tsd_tcache_gc_last_dalloc_set(tsd, tsd_thread_deallocated_get(tsd));
 
 	unsigned gc_small_nbins = 0, gc_large_nbins = 0;
 	unsigned tcache_nbins = tcache_nbins_get(tcache_slow);
@@ -409,6 +491,16 @@ tcache_gc_event(tsd_t *tsd) {
 		}
 	}
 	tcache_slow->next_gc_bin_large = szind_large;
+}
+
+static void
+tcache_gc_alloc_event(tsd_t *tsd) {
+	tcache_gc_event(tsd, /* is_alloc */ true);
+}
+
+static void
+tcache_gc_dalloc_event(tsd_t *tsd) {
+	tcache_gc_event(tsd, /* is_alloc */ false);
 }
 
 void *
@@ -780,6 +872,9 @@ tsd_tcache_data_init_impl(
 	}
 
 	tcache_init(tsd, tcache_slow, tcache, mem, tcache_bin_info);
+	tsd_tcache_gc_last_alloc_set(tsd, tsd_thread_allocated_get(tsd));
+	tsd_tcache_gc_last_dalloc_set(tsd, tsd_thread_deallocated_get(tsd));
+	tsd_tcache_gc_elapsed_set(tsd, 0);
 	/*
 	 * Initialization is a bit tricky here.  After malloc init is done, all
 	 * threads can rely on arena_choose and associate tcache accordingly.
@@ -1248,10 +1343,17 @@ tcache_gc_enabled(void) {
 	return (opt_tcache_gc_incr_bytes > 0) ? te_enabled_yes : te_enabled_no;
 }
 
-/* Handles alloc and dalloc the same way */
+/* The two directions plan their checks apart; see tcache_gc_plan(). */
 te_base_cb_t tcache_gc_te_handler = {
     .enabled = &tcache_gc_enabled,
     .new_event_wait = &tcache_gc_new_event_wait,
     .postponed_event_wait = &tcache_gc_postponed_event_wait,
-    .event_handler = &tcache_gc_event,
+    .event_handler = &tcache_gc_alloc_event,
+};
+
+te_base_cb_t tcache_gc_dalloc_te_handler = {
+    .enabled = &tcache_gc_enabled,
+    .new_event_wait = &tcache_gc_dalloc_new_event_wait,
+    .postponed_event_wait = &tcache_gc_postponed_event_wait,
+    .event_handler = &tcache_gc_dalloc_event,
 };

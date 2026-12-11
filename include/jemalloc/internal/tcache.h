@@ -203,5 +203,6 @@ extern void *(*JET_MUTABLE tcache_stack_alloc)(tsdn_t *tsdn, size_t size,
 void tcache_assert_initialized(tcache_t *tcache);
 
 extern te_base_cb_t tcache_gc_te_handler;
+extern te_base_cb_t tcache_gc_dalloc_te_handler;
 
 #endif /* JEMALLOC_INTERNAL_TCACHE_H */

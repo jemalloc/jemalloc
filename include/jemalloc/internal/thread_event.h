@@ -47,6 +47,7 @@ typedef struct te_ctx_s {
 void te_assert_invariants_debug(tsd_t *tsd);
 void te_event_trigger(tsd_t *tsd, te_ctx_t *ctx);
 void te_recompute_fast_threshold(tsd_t *tsd);
+void te_event_wait_set(tsd_t *tsd, bool is_alloc, unsigned ev, uint64_t wait);
 void tsd_te_init(tsd_t *tsd);
 void te_adjust_thresholds_helper(tsd_t *tsd, te_ctx_t *ctx, uint64_t wait);
 
