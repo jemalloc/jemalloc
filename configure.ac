@@ -2850,13 +2850,13 @@ if test "x${je_cv_madvise}" = "xyes" ; then
     AC_DEFINE([JEMALLOC_HAVE_MADVISE_COLLAPSE], [ ], [ ])
   fi
 
-  dnl Check for process_madvise
+  dnl Check for process_madvise.  Don't require PIDFD_SELF: pages.c defines
+  dnl it when the headers lack it.
   JE_COMPILABLE([process_madvise(2)], [
-#include <sys/pidfd.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 ], [
-	syscall(SYS_process_madvise, PIDFD_SELF, (void *)0, 0, 0, 0);
+	syscall(SYS_process_madvise, 0, (void *)0, 0, 0, 0);
 ], [je_cv_process_madvise])
   if test "x${je_cv_process_madvise}" = "xyes" ; then
     AC_DEFINE([JEMALLOC_HAVE_PROCESS_MADVISE], [ ], [ ])
