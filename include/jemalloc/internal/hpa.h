@@ -174,6 +174,11 @@ struct hpa_shard_s {
 	nstime_t last_purge;
 
 	/*
+	 * Last time we trimmed SEC on background deferred work.
+	 */
+	nstime_t last_sec_trim;
+
+	/*
 	 * Last time when we attempted work (purging or hugifying). If deferral
 	 * of the work is allowed (we have background thread), this is the time
 	 * when background thread checked if purging or hugifying needs to be

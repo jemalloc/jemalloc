@@ -13,6 +13,11 @@ sec_bin_init(sec_bin_t *bin) {
 	atomic_store_zu(&bin->ndalloc_noflush, 0, ATOMIC_RELAXED);
 	atomic_store_zu(&bin->noverfills, 0, ATOMIC_RELAXED);
 	bin->low_water_bytes = 0;
+	bin->bytes_limit = 0;
+	bin->epoch_ops = 0;
+	bin->epoch_misses = 0;
+	bin->epoch_flushes = 0;
+	atomic_store_zu(&bin->last_trim_ops, 0, ATOMIC_RELAXED);
 	edata_list_active_init(&bin->freelist);
 	bool err = malloc_mutex_init(&bin->mtx, "sec_bin", WITNESS_RANK_SEC_BIN,
 	    malloc_mutex_rank_exclusive);
@@ -134,6 +139,48 @@ sec_calc_nallocs_for_size(
 	*max_nallocs_ret = max_nallocs;
 }
 
+#define SEC_DYNAMIC_EPOCH_OPS 1024
+#define SEC_DYNAMIC_MIN_BYTES ((size_t)64 * 1024)
+
+static inline size_t
+sec_bin_min_bytes(const sec_t *sec, size_t size) {
+	size_t floor = max_zu(SEC_DYNAMIC_MIN_BYTES, SEC_MAX_NALLOCS * size);
+	return min_zu(sec->opts.max_bytes, floor);
+}
+
+static inline size_t
+sec_bin_limit_get(const sec_t *sec, sec_bin_t *bin, size_t size) {
+	if (unlikely(bin->bytes_limit == 0)) {
+		bin->bytes_limit = sec_bin_min_bytes(sec, size);
+	}
+	return bin->bytes_limit;
+}
+
+static void
+sec_bin_adjust_limit_locked(sec_t *sec, sec_bin_t *bin, size_t size) {
+	if (++bin->epoch_ops < SEC_DYNAMIC_EPOCH_OPS) {
+		return;
+	}
+	size_t min_bytes = sec_bin_min_bytes(sec, size);
+	size_t cur_limit = sec_bin_limit_get(sec, bin, size);
+	if (bin->epoch_misses > 0 && bin->epoch_flushes > 0) {
+		size_t next = cur_limit <= (sec->opts.max_bytes >> 1)
+		    ? (cur_limit << 1)
+		    : sec->opts.max_bytes;
+		bin->bytes_limit = max_zu(next, min_bytes);
+	} else if (bin->epoch_misses == 0 && bin->epoch_flushes == 0
+	    && bin->low_water_bytes > (cur_limit >> 2)) {
+		size_t shrink = (bin->low_water_bytes - (cur_limit >> 2)) >> 1;
+		bin->bytes_limit = cur_limit > min_bytes + shrink
+		    ? cur_limit - shrink
+		    : min_bytes;
+	}
+	bin->epoch_ops = 0;
+	bin->epoch_misses = 0;
+	bin->epoch_flushes = 0;
+	bin->low_water_bytes = atomic_load_zu(&bin->bytes_cur, ATOMIC_RELAXED);
+}
+
 static edata_t *
 sec_bin_alloc_locked(tsdn_t *tsdn, sec_t *sec, sec_bin_t *bin, size_t size) {
 	malloc_mutex_assert_owner(tsdn, &bin->mtx);
@@ -146,9 +193,7 @@ sec_bin_alloc_locked(tsdn_t *tsdn, sec_t *sec, sec_bin_t *bin, size_t size) {
 		size_t bytes_cur = atomic_load_zu(&bin->bytes_cur, ATOMIC_RELAXED);
 		assert(sz <= bytes_cur && sz > 0);
 		bytes_cur -= sz;
-		if (sec->opts.experimental_trim) {
-			bin->low_water_bytes = min_zu(bin->low_water_bytes, bytes_cur);
-		}
+		bin->low_water_bytes = min_zu(bin->low_water_bytes, bytes_cur);
 		if (edata_pinned_get(edata)) {
 			size_t bytes_pinned_cur = atomic_load_zu(
 			    &bin->bytes_pinned_cur, ATOMIC_RELAXED);
@@ -159,6 +204,7 @@ sec_bin_alloc_locked(tsdn_t *tsdn, sec_t *sec, sec_bin_t *bin, size_t size) {
 		}
 		atomic_store_zu(&bin->bytes_cur, bytes_cur, ATOMIC_RELAXED);
 		atomic_load_add_store_zu(&bin->nhits, 1);
+		sec_bin_adjust_limit_locked(sec, bin, size);
 	}
 	return edata;
 }
@@ -198,6 +244,9 @@ sec_multishard_trylock_alloc(
 	if (edata == NULL) {
 		/* Only now we know it is a miss. */
 		atomic_load_add_store_zu(&bin->nmisses, 1);
+		bin->epoch_misses++;
+		bin->low_water_bytes = 0;
+		sec_bin_adjust_limit_locked(sec, bin, size);
 	}
 	malloc_mutex_unlock(tsdn, &bin->mtx);
 	return edata;
@@ -220,6 +269,9 @@ sec_alloc(tsdn_t *tsdn, sec_t *sec, size_t size, uint8_t shard) {
 		edata_t *edata = sec_bin_alloc_locked(tsdn, sec, bin, size);
 		if (edata == NULL) {
 			atomic_load_add_store_zu(&bin->nmisses, 1);
+			bin->epoch_misses++;
+			bin->low_water_bytes = 0;
+			sec_bin_adjust_limit_locked(sec, bin, size);
 		}
 		malloc_mutex_unlock(tsdn, &bin->mtx);
 		return edata;
@@ -246,16 +298,19 @@ sec_bin_dalloc_locked(tsdn_t *tsdn, sec_t *sec, sec_bin_t *bin, size_t size,
 	/* Single extent can be returned to SEC */
 	assert(edata_list_active_empty(dalloc_list));
 
-	if (bytes_cur <= sec->opts.max_bytes) {
+	size_t bytes_limit = sec_bin_limit_get(sec, bin, size);
+	if (bytes_cur <= bytes_limit) {
 		atomic_store_zu(&bin->bytes_pinned_cur, bytes_pinned_cur,
 		    ATOMIC_RELAXED);
 		atomic_store_zu(&bin->bytes_cur, bytes_cur, ATOMIC_RELAXED);
 		atomic_load_add_store_zu(&bin->ndalloc_noflush, 1);
+		sec_bin_adjust_limit_locked(sec, bin, size);
 		return;
 	}
 	atomic_load_add_store_zu(&bin->ndalloc_flush, 1);
-	/* we want to flush 1/4 of max_bytes */
-	size_t bytes_target = sec->opts.max_bytes - (sec->opts.max_bytes >> 2);
+	bin->epoch_flushes++;
+	/* we want to flush 1/4 of bytes_limit */
+	size_t bytes_target = bytes_limit - (bytes_limit >> 2);
 	while (bytes_cur > bytes_target
 	    && !edata_list_active_empty(&bin->freelist)) {
 		edata_t *cur = edata_list_active_last(&bin->freelist);
@@ -272,9 +327,8 @@ sec_bin_dalloc_locked(tsdn_t *tsdn, sec_t *sec, sec_bin_t *bin, size_t size,
 	atomic_store_zu(&bin->bytes_pinned_cur, bytes_pinned_cur,
 	    ATOMIC_RELAXED);
 	atomic_store_zu(&bin->bytes_cur, bytes_cur, ATOMIC_RELAXED);
-	if (sec->opts.experimental_trim) {
-		bin->low_water_bytes = min_zu(bin->low_water_bytes, bytes_cur);
-	}
+	bin->low_water_bytes = min_zu(bin->low_water_bytes, bytes_cur);
+	sec_bin_adjust_limit_locked(sec, bin, size);
 }
 
 static void
@@ -359,7 +413,8 @@ sec_fill(tsdn_t *tsdn, sec_t *sec, size_t size, edata_list_active_t *result,
 	size_t bytes_pinned_cur = atomic_load_zu(
 	    &bin->bytes_pinned_cur, ATOMIC_RELAXED);
 	size_t new_cached_bytes = nallocs * size;
-	if (bytes_cur + new_cached_bytes <= sec->opts.max_bytes) {
+	size_t bytes_limit = sec_bin_limit_get(sec, bin, size);
+	if (bytes_cur + new_cached_bytes <= bytes_limit) {
 		assert(!edata_list_active_empty(result));
 		size_t new_cached_pinned_bytes;
 		sec_list_pinned_bytes_get(
@@ -376,7 +431,7 @@ sec_fill(tsdn_t *tsdn, sec_t *sec, size_t size, edata_list_active_t *result,
 		 * going above max.
 		 */
 		atomic_load_add_store_zu(&bin->noverfills, 1);
-		while (bytes_cur + size <= sec->opts.max_bytes) {
+		while (bytes_cur + size <= bytes_limit) {
 			edata_t *edata = edata_list_active_first(result);
 			if (edata == NULL) {
 				break;
@@ -413,37 +468,72 @@ sec_flush(tsdn_t *tsdn, sec_t *sec, edata_list_active_t *to_flush) {
 	}
 }
 
-void
-sec_trim(tsdn_t *tsdn, sec_t *sec, edata_list_active_t *to_flush) {
-	if (!sec->opts.experimental_trim) {
+static inline size_t
+sec_bin_ops_get(const sec_bin_t *bin) {
+	return atomic_load_zu(&bin->nhits, ATOMIC_RELAXED)
+	    + atomic_load_zu(&bin->nmisses, ATOMIC_RELAXED)
+	    + atomic_load_zu(&bin->ndalloc_noflush, ATOMIC_RELAXED)
+	    + atomic_load_zu(&bin->ndalloc_flush, ATOMIC_RELAXED);
+}
+
+static void
+sec_bin_try_trim(tsdn_t *tsdn, sec_t *sec, sec_bin_t *bin, pszind_t pszind,
+    edata_list_active_t *to_flush) {
+	if (atomic_load_zu(&bin->bytes_cur, ATOMIC_RELAXED) == 0) {
 		return;
 	}
+	size_t ops = sec_bin_ops_get(bin);
+	size_t prev_ops = atomic_load_zu(&bin->last_trim_ops, ATOMIC_RELAXED);
+	if (ops != prev_ops) {
+		atomic_store_zu(&bin->last_trim_ops, ops, ATOMIC_RELAXED);
+		return;
+	}
+	if (malloc_mutex_trylock(tsdn, &bin->mtx)) {
+		return;
+	}
+	ops = sec_bin_ops_get(bin);
+	if (ops != prev_ops) {
+		atomic_store_zu(&bin->last_trim_ops, ops, ATOMIC_RELAXED);
+		malloc_mutex_unlock(tsdn, &bin->mtx);
+		return;
+	}
+	size_t bytes = atomic_load_zu(&bin->bytes_cur, ATOMIC_RELAXED);
+	size_t pinned = atomic_load_zu(&bin->bytes_pinned_cur, ATOMIC_RELAXED);
+	/*
+	 * Truly inactive bin (0 ops since last sweep): return half of its
+	 * cached bytes, rounded up to whole extents (so a single remaining
+	 * extent drains on the next idle sweep).
+	 */
+	size_t trim = bytes - (bytes >> 1);
+	size_t target = bytes - trim;
+	while (bytes > target) {
+		edata_t *edata = edata_list_active_last(&bin->freelist);
+		size_t   size = edata_size_get(edata);
+		bytes -= size;
+		if (edata_pinned_get(edata)) {
+			pinned -= size;
+		}
+		edata_list_active_remove(&bin->freelist, edata);
+		edata_list_active_append(to_flush, edata);
+	}
+	atomic_store_zu(&bin->bytes_cur, bytes, ATOMIC_RELAXED);
+	atomic_store_zu(&bin->bytes_pinned_cur, pinned, ATOMIC_RELAXED);
+	if (trim > 0 && bin->bytes_limit > 0) {
+		size_t min_bytes = sec_bin_min_bytes(sec, sz_pind2sz(pszind));
+		bin->bytes_limit = bin->bytes_limit > min_bytes + trim
+		    ? bin->bytes_limit - trim
+		    : min_bytes;
+	}
+	bin->low_water_bytes = bytes;
+	malloc_mutex_unlock(tsdn, &bin->mtx);
+}
+
+void
+sec_trim(tsdn_t *tsdn, sec_t *sec, edata_list_active_t *to_flush) {
 	size_t ntotal_bins = sec->opts.nshards * sec->npsizes;
 	for (size_t i = 0; i < ntotal_bins; i++) {
-		sec_bin_t *bin = &sec->bins[i];
-		if (malloc_mutex_trylock(tsdn, &bin->mtx)) {
-			continue;
-		}
-		size_t bytes = atomic_load_zu(&bin->bytes_cur, ATOMIC_RELAXED);
-		size_t pinned = atomic_load_zu(&bin->bytes_pinned_cur,
-		    ATOMIC_RELAXED);
-		assert(bin->low_water_bytes <= bytes);
-		/* Return half the minimum inventory, rounded up to whole extents. */
-		size_t target = bytes - (bin->low_water_bytes >> 1);
-		while (bytes > target) {
-			edata_t *edata = edata_list_active_last(&bin->freelist);
-			size_t size = edata_size_get(edata);
-			bytes -= size;
-			if (edata_pinned_get(edata)) {
-				pinned -= size;
-			}
-			edata_list_active_remove(&bin->freelist, edata);
-			edata_list_active_append(to_flush, edata);
-		}
-		atomic_store_zu(&bin->bytes_cur, bytes, ATOMIC_RELAXED);
-		atomic_store_zu(&bin->bytes_pinned_cur, pinned, ATOMIC_RELAXED);
-		bin->low_water_bytes = bytes;
-		malloc_mutex_unlock(tsdn, &bin->mtx);
+		sec_bin_try_trim(tsdn, sec, &sec->bins[i],
+		    (pszind_t)(i % sec->npsizes), to_flush);
 	}
 }
 
