@@ -531,6 +531,10 @@ free_fastpath_tcache(
 		/* See the comment in isfree. */
 		return true;
 	}
+	if (config_debug
+	    && malloc_dispatch_dalloc_small_safety_check(tsd_tsdn(tsd), ptr)) {
+		return true;
+	}
 
 	tcache_t    *tcache = tsd_tcachep_get(tsd);
 	assert(tcache == tcache_get(tsd));
