@@ -69,6 +69,9 @@
  */
 #undef JEMALLOC_HAVE_BUILTIN_CLZ
 
+/* Defined if __attribute__((__uninitialized__)) is supported. */
+#undef JEMALLOC_HAVE_ATTR_UNINITIALIZED
+
 /*
  * Defined if os_unfair_lock_*() functions are available, as provided by Darwin.
  */
