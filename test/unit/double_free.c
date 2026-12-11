@@ -133,9 +133,21 @@ TEST_BEGIN(test_small_double_free_arena) {
 }
 TEST_END
 
-int
-main(void) {
+static test_status_t
+run_double_free(void) {
 	return test(test_large_double_free_no_tcache,
 	    test_large_double_free_tcache, test_small_double_free_tcache,
 	    test_small_double_free_arena);
+}
+
+static const test_config_t double_free_configs[] = {
+	{"default", "", NULL, run_double_free},
+	{"junk_false", "junk:false", test_config_fill_supported,
+	    run_double_free},
+};
+
+int
+main(void) {
+	return test_configs(double_free_configs,
+	    sizeof(double_free_configs) / sizeof(double_free_configs[0]));
 }
