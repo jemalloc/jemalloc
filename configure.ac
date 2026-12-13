@@ -949,6 +949,18 @@ case "${host}" in
 	  *)
 	    ;;
 	esac
+	if test "x$je_cv_msvc" = "xyes" ; then
+	  dnl MSVC provides dumpbin rather than nm, and dumpbin does not support
+	  dnl the portable nm output options.  Request dumpbin's own symbol
+	  dnl format, which private_symbols.awk also parses.
+	  case "${NM}" in
+	    *dumpbin*)
+	      DUMP_SYMS="${NM} /SYMBOLS"
+	      ;;
+	    *)
+	      ;;
+	  esac
+	fi
 	a="lib"
 	libprefix=""
 	SOREV="${so}"
