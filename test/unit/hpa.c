@@ -1395,12 +1395,17 @@ TEST_BEGIN(test_nonhuge_purge_hugify) {
 	    "Purging should restart the hugification delay");
 	expect_zu_eq(ndefer_hugify_calls, 0, "Hugification should remain delayed");
 
-	/* Reuse the purged page so hugification fits the zero dirty budget. */
+	/*
+	 * Reuse the purged page halfway through the delay so hugification
+	 * fits the zero dirty budget.  The pageslab stayed eligible, so
+	 * this allocation should not restart the delay.
+	 */
+	nstime_iadd(&defer_curtime, 500 * KQU(1000000));
 	first = hpa_alloc(tsdn, shard, PAGE, PAGE, false,
 	    false, false, &deferred_work_generated);
 	assert_ptr_not_null(first, "Unexpected null edata");
 	assert_ptr_eq(edata_ps_get(first), ps, "Should reuse the same pageslab");
-	nstime_iadd(&defer_curtime, 999 * KQU(1000000));
+	nstime_iadd(&defer_curtime, 499 * KQU(1000000));
 	hpa_shard_do_deferred_work(tsdn, shard);
 	expect_zu_eq(ndefer_hugify_calls, 0, "Should respect the hugification delay");
 	nstime_iadd(&defer_curtime, KQU(1000000));
