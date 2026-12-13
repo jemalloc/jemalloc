@@ -206,6 +206,20 @@ TEST_BEGIN(test_tcache_max) {
 }
 TEST_END
 
+static uint64_t
+large_nrequests_read(void) {
+	uint64_t epoch = 1;
+	expect_d_eq(mallctl("epoch", NULL, NULL, &epoch, sizeof(epoch)), 0,
+	    "Unexpected epoch refresh failure");
+	uint64_t nrequests;
+	size_t   sz = sizeof(nrequests);
+	expect_d_eq(mallctl("stats.arenas." STRINGIFY(
+	                        MALLCTL_ARENAS_ALL) ".lextents.0.nrequests",
+	                &nrequests, &sz, NULL, 0),
+	    0, "Failed to read large request count");
+	return nrequests;
+}
+
 TEST_BEGIN(test_large_tcache_nrequests_on_miss) {
 	test_skip_if(!config_stats);
 	test_skip_if(!opt_tcache);
@@ -223,30 +237,22 @@ TEST_BEGIN(test_large_tcache_nrequests_on_miss) {
 	expect_d_eq(mallctl("thread.tcache.flush", NULL, NULL, NULL, 0), 0,
 	    "Unexpected tcache flush failure");
 
-	tsd_t *tsd = tsd_fetch();
-	expect_ptr_not_null(tsd, "Unexpected tsd_fetch() failure");
-	tcache_t *tcache = tcache_get(tsd);
-	expect_ptr_not_null(tcache, "Expected auto tcache");
-
-	szind_t binind = sz_size2index(large);
-	expect_true(binind >= SC_NBINS, "Expected large size class");
-	cache_bin_t *bin = &tcache->bins[binind];
-	bin->tstats.nrequests = 0;
-
+	uint64_t before = large_nrequests_read();
 	void *p = mallocx(large, 0);
 	expect_ptr_not_null(p, "Unexpected mallocx() failure");
-	expect_u64_eq(bin->tstats.nrequests, 1,
-	    "Large tcache miss should count as one request");
+	expect_u64_eq(large_nrequests_read() - before, 1,
+	    "The arena should already have counted the cache miss");
 
 	dallocx(p, 0);
 	p = mallocx(large, 0);
 	expect_ptr_not_null(p, "Unexpected mallocx() failure");
-	expect_u64_eq(bin->tstats.nrequests, 2,
-	    "Large tcache hit should increment request count again");
-
+	expect_u64_eq(large_nrequests_read() - before, 1,
+	    "The cache hit should still be pending in the tcache");
 	dallocx(p, 0);
 	expect_d_eq(mallctl("thread.tcache.flush", NULL, NULL, NULL, 0), 0,
 	    "Unexpected tcache flush failure");
+	expect_u64_eq(large_nrequests_read() - before, 2,
+	    "One miss and one hit should count as two requests");
 }
 TEST_END
 
