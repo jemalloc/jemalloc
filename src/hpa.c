@@ -680,36 +680,6 @@ hpa_try_alloc_one_offset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 	    EXTENT_NOT_HEAD);
 	edata_ps_set(edata, ps);
 
-	/*
-	 * This could theoretically be moved outside of the critical section,
-	 * but that introduces the potential for a race.  Without the lock, the
-     * (initially nonempty, since this is the reuse pathway) pageslab we
-	 * allocated out of could become otherwise empty while the lock is
-	 * dropped.  This would force us to deal with a pageslab eviction down
-	 * the error pathway, which is a pain.
-	 */
-	const bool err = emap_register_boundary(
-	    tsdn, shard->emap, edata, SC_NSIZES, /* slab */ false);
-	if (err) {
-		hpdata_unreserve(
-		    ps, edata_addr_get(edata), edata_size_get(edata));
-		JE_USDT(jemalloc, hpa_dalloc_err, 5, shard->ind,
-		    edata_addr_get(edata), edata_size_get(edata),
-		    hpdata_nactive_get(ps), hpdata_age_get(ps));
-		/*
-		 * We should arguably reset dirty state here, but this would
-		 * require some sort of prepare + commit functionality that's a
-		 * little much to deal with for now.
-		 *
-		 * We don't have a do_deferred_work down this pathway, on the
-		 * principle that we didn't *really* affect shard state (we
-		 * tweaked the stats, but our tweaks weren't really accurate).
-		 */
-		edata_cache_fast_put(tsdn, &shard->ecf, edata);
-		*oom = true;
-		return NULL;
-	}
-
 	return edata;
 }
 
@@ -831,7 +801,7 @@ hpa_try_alloc_batch_no_grow(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 }
 
 static size_t
-hpa_alloc_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
+hpa_reserve_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
     size_t min_nallocs, size_t max_nallocs, edata_list_active_t *results,
     bool *deferred_work_generated) {
 	bool oom = false;
@@ -878,6 +848,18 @@ hpa_alloc_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 	}
 
 	/*
+	 * Ensure rtree leaves for the new pageslab exist before inserting it
+	 * into psset, so subsequent unlocked emap_register_boundary() and
+	 * emap_resize() calls within the pageslab cannot fail.
+	 */
+	if (emap_ensure_mapped(
+	        tsdn, shard->emap, hpdata_addr_get(ps), HUGEPAGE)) {
+		shard->central->hooks.unmap(hpdata_addr_get(ps), HUGEPAGE);
+		malloc_mutex_unlock(tsdn, &shard->grow_mtx);
+		return nsuccess;
+	}
+
+	/*
 	 * We got the pageslab; allocate from it.  This holds the grow mutex
 	 * while doing deferred work, but this is an uncommon path; the
 	 * simplicity is worth it.
@@ -896,6 +878,22 @@ hpa_alloc_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 
 	malloc_mutex_unlock(tsdn, &shard->grow_mtx);
 
+	return nsuccess;
+}
+
+static size_t
+hpa_alloc_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
+    size_t min_nallocs, size_t max_nallocs, edata_list_active_t *results,
+    bool *deferred_work_generated) {
+	assert(edata_list_active_empty(results));
+	size_t nsuccess = hpa_reserve_batch_psset(tsdn, shard, size,
+	    min_nallocs, max_nallocs, results, deferred_work_generated);
+	edata_t *edata;
+	ql_foreach (edata, &results->head, ql_link_active) {
+		UNUSED bool err = emap_register_boundary(
+		    tsdn, shard->emap, edata, SC_NSIZES, /* slab */ false);
+		assert(!err);
+	}
 	return nsuccess;
 }
 
