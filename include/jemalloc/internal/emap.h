@@ -66,6 +66,14 @@ void     emap_release_edata(
         tsdn_t *tsdn, emap_t *emap, edata_t *edata, extent_state_t new_state);
 
 /*
+ * Ensure that all rtree leaves covering [addr, addr + size) are allocated so
+ * subsequent emap_register_boundary() and emap_resize() calls within the range
+ * cannot fail to allocate rtree metadata.
+ * Returns true on error (i.e. resource exhaustion).
+ */
+bool emap_ensure_mapped(tsdn_t *tsdn, emap_t *emap, void *addr, size_t size);
+
+/*
  * Associate the given edata with its beginning and end address, setting the
  * szind and slab info appropriately.
  * Returns true on error (i.e. resource exhaustion).
