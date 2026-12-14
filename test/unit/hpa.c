@@ -1909,6 +1909,110 @@ TEST_BEGIN(test_expand_blocked_by_sec) {
 }
 TEST_END
 
+static bool   emap_oom_test_fail = false;
+static size_t emap_oom_unmap_calls = 0;
+static size_t emap_oom_last_unmap_size = 0;
+
+static void *
+emap_oom_base_alloc(extent_hooks_t *extent_hooks, void *new_addr, size_t size,
+    size_t alignment, bool *zero, bool *commit, unsigned arena_ind) {
+	if (emap_oom_test_fail) {
+		return NULL;
+	}
+	return ehooks_default_extent_hooks.alloc(
+	    extent_hooks, new_addr, size, alignment, zero, commit, arena_ind);
+}
+
+static void
+emap_oom_test_unmap(void *ptr, size_t size) {
+	emap_oom_unmap_calls++;
+	emap_oom_last_unmap_size = size;
+	(void)ptr;
+}
+
+TEST_BEGIN(test_emap_oom_on_grow) {
+	test_skip_if(!hpa_supported());
+	test_skip_if(RTREE_HEIGHT == 1);
+
+	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+	base_t *base = base_new(TSDN_NULL, SHARD_IND,
+	    &ehooks_default_extent_hooks, /* metadata_use_hooks */ true);
+	assert_ptr_not_null(base, "");
+
+	extent_hooks_t emap_hooks = ehooks_default_extent_hooks;
+	emap_hooks.alloc = emap_oom_base_alloc;
+	emap_oom_test_fail = false;
+	base_t *emap_base = base_new(TSDN_NULL, SHARD_IND, &emap_hooks,
+	    /* metadata_use_hooks */ true);
+	assert_ptr_not_null(emap_base, "");
+
+	emap_t *emap = calloc(1, sizeof(*emap));
+	assert_ptr_not_null(emap, "");
+	assert_false(emap_init(emap, emap_base, /* zeroed */ true), "");
+
+	edata_cache_t edata_cache;
+	assert_false(edata_cache_init(&edata_cache, base), "");
+
+	hpa_hooks_t hooks = hpa_hooks_default;
+	hooks.map = &defer_test_map;
+	hooks.unmap = &emap_oom_test_unmap;
+	hooks.purge = &defer_test_purge;
+	hooks.curtime = &defer_test_curtime;
+	hooks.ms_since = &defer_test_ms_since;
+	nstime_init(&defer_curtime, 0);
+
+	hpa_central_t central;
+	assert_false(hpa_central_init(&central, base, &hooks), "");
+
+	hpa_shard_t     *shard = calloc(1, sizeof(*shard));
+	assert_ptr_not_null(shard, "");
+	hpa_shard_opts_t opts = test_hpa_shard_opts_default;
+	sec_opts_t       sec_opts = {0};
+	assert_false(hpa_shard_init(tsdn, shard, &central, emap, base,
+	    &edata_cache, SHARD_IND, &opts, &sec_opts), "");
+
+	/* Exhaust emap_base so emap_ensure_mapped() fails during grow. */
+	emap_oom_test_fail = true;
+	while (base_alloc(tsdn, emap_base, CACHELINE, CACHELINE) != NULL) {
+	}
+	emap_oom_unmap_calls = 0;
+	emap_oom_last_unmap_size = 0;
+
+	bool     deferred_work_generated = false;
+	edata_t *edata = hpa_alloc(
+	    tsdn, shard, PAGE, PAGE, false, false, false, &deferred_work_generated);
+	expect_ptr_null(edata, "Alloc should fail when emap leaf allocation OOMs");
+	expect_zu_eq(emap_oom_unmap_calls, 1,
+	    "Rejected pageslab should be unmapped on emap OOM");
+	expect_zu_eq(emap_oom_last_unmap_size, HUGEPAGE, "");
+
+	expect_zu_eq(psset_npageslabs(&shard->psset), 0,
+	    "Rejected pageslab must not be inserted into psset");
+	expect_zu_eq(psset_nactive(&shard->psset), 0, "");
+	expect_zu_eq(psset_ndirty(&shard->psset), 0, "");
+
+	/* Once emap allocation recovers, subsequent alloc and teardown work. */
+	emap_oom_test_fail = false;
+	edata = hpa_alloc(
+	    tsdn, shard, PAGE, PAGE, false, false, false, &deferred_work_generated);
+	assert_ptr_not_null(edata, "Alloc should succeed after emap OOM recovers");
+	emap_full_alloc_ctx_t alloc_ctx = {0};
+	expect_false(emap_full_alloc_ctx_try_lookup(
+	                 tsdn, emap, edata_base_get(edata), &alloc_ctx),
+	    "Allocated extent should be mapped in emap");
+	expect_ptr_eq(alloc_ctx.edata, edata,
+	    "Mapped edata should match allocated extent");
+	hpa_dalloc(tsdn, shard, edata, &deferred_work_generated);
+	hpa_shard_destroy(tsdn, shard);
+
+	base_delete(TSDN_NULL, emap_base);
+	base_delete(TSDN_NULL, base);
+	rtree_ctx_data_init(tsd_rtree_ctx(tsd_fetch()));
+	free(shard);
+	free(emap);
+}
+TEST_END
+
 int
 main(void) {
 	/*
@@ -1936,5 +2040,6 @@ main(void) {
 	    test_eager_no_hugify_on_threshold,
 	    test_hpa_hugify_style_none_huge_no_syscall,
 	    test_experimental_hpa_enforce_hugify, test_expand_shrink,
-	    test_expand_shrink_edges, test_expand_blocked_by_sec);
+	    test_expand_shrink_edges, test_expand_blocked_by_sec,
+	    test_emap_oom_on_grow);
 }
