@@ -257,7 +257,12 @@ prof_try_log(tsd_t *tsd, size_t usize, prof_info_t *prof_info) {
 	}
 
 	const char *prod_thr_name = tctx->tdata->thread_name;
-	const char *cons_thr_name = prof_thread_name_get(tsd);
+	/*
+	 * Use the current thread's data directly.  After prof.reset,
+	 * prof_thread_name_get would reinitialize expired tdata, retaking
+	 * the lock we already hold for a same-thread free.
+	 */
+	const char *cons_thr_name = cons_tdata->thread_name;
 
 	prof_bt_t bt;
 	/* Initialize the backtrace, using the buffer in tdata to store it. */
