@@ -66,6 +66,25 @@ TEST_BEGIN(test_prof_log_many_logs) {
 }
 TEST_END
 
+TEST_BEGIN(test_prof_log_free_after_reset) {
+	test_skip_if(!config_prof);
+
+	assert_d_eq(mallctl("prof.log_start", NULL, NULL, NULL, 0), 0,
+	    "Failed to start logging");
+	void *p = mallocx(100, 0);
+	assert_ptr_not_null(p, "Unexpected mallocx() failure");
+	assert_d_eq(mallctl("prof.reset", NULL, NULL, NULL, 0), 0,
+	    "Failed to reset profiling");
+
+	/* The allocation predates the reset and its tdata has expired. */
+	dallocx(p, 0);
+	expect_zu_ge(prof_log_alloc_count(), 1, "Missing free after reset");
+	expect_rep();
+	expect_d_eq(mallctl("prof.log_stop", NULL, NULL, NULL, 0), 0,
+	    "Failed to stop logging");
+}
+TEST_END
+
 thd_t thr_buf[N_THREADS];
 
 static void *
@@ -157,5 +176,6 @@ main(void) {
 		prof_log_dummy_set(true);
 	}
 	return test_no_reentrancy(test_prof_log_many_logs,
-	    test_prof_log_many_traces, test_prof_log_many_threads);
+	    test_prof_log_many_traces, test_prof_log_many_threads,
+	    test_prof_log_free_after_reset);
 }
