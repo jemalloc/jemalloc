@@ -1,5 +1,6 @@
 #include "test/jemalloc_test.h"
 
+#include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa_shard_set.h"
 
 /*
@@ -85,6 +86,7 @@ real_sets_create(tsdn_t *tsdn) {
 static void
 real_sets_destroy(tsdn_t *tsdn, real_sets_t *rs) {
 	base_delete(tsdn, rs->base);
+	rtree_ctx_data_init(tsd_rtree_ctx(tsd_fetch()));
 	free(rs);
 }
 
@@ -416,9 +418,241 @@ TEST_BEGIN(test_stats_unbooted) {
 }
 TEST_END
 
+static bool
+test_hugify_noop(void *ptr, size_t size, bool sync) {
+	(void)ptr;
+	(void)size;
+	(void)sync;
+	return false;
+}
+
+static void
+test_dehugify_noop(void *ptr, size_t size) {
+	(void)ptr;
+	(void)size;
+}
+
+static hpa_shard_opts_t
+shared_dirty_default_opts(void) {
+	hpa_shard_opts_t opts = opt_hpa_opts;
+	opts.slab_max_alloc = HUGEPAGE;
+	opts.dirty_mult = FXP_INIT_PERCENT(25);
+	opts.deferral_allowed = false;
+	opts.min_purge_interval_ms = 0;
+	opts.purge_threshold = PAGE;
+	opts.hugify_style = hpa_hugify_style_none;
+	opts.hugify_delay_ms = 0;
+	opts.hugify_sync = false;
+	opts.hugification_threshold = HUGEPAGE;
+	return opts;
+}
+
+static bool
+shared_dirty_sets_boot(tsdn_t *tsdn, real_sets_t **rs_out,
+    hpa_central_t *central, hpa_shard_sets_t *sets,
+    const hpa_shard_opts_t *opts, hpa_shard_t **s0, hpa_shard_t **s1) {
+	bool old_start_huge = opt_experimental_hpa_start_huge_if_thp_always;
+	opt_experimental_hpa_start_huge_if_thp_always = false;
+
+	real_sets_t *rs = real_sets_create(tsdn);
+	*rs_out = rs;
+	if (central != NULL) {
+		hpa_hooks_t hooks = hpa_hooks_default;
+		hooks.hugify = &test_hugify_noop;
+		hooks.dehugify = &test_dehugify_noop;
+		assert_false(hpa_central_init(central, rs->base, &hooks), "");
+	} else {
+		central = &rs->central;
+	}
+
+	hpa_shard_sets_config_t config;
+	memset(&config, 0, sizeof(config));
+	config.nshards[0] = 1;
+	config.nshards[1] = 1;
+
+	sec_opts_t sec_opts = {0};
+	sec_opts.nshards = 0;
+
+	memset(sets, 0, sizeof(*sets));
+	assert_false(hpa_shard_sets_boot(tsdn, sets, rs->base, central,
+	    &rs->emap, &rs->edata_cache, &config, opts, &sec_opts),
+	    "hpa_shard_sets_boot failed");
+	*s0 = hpa_shard_choose(tsdn, &sets->sets[0], 0);
+	*s1 = hpa_shard_choose(tsdn, &sets->sets[1], 0);
+	assert_ptr_not_null(*s0, "");
+	assert_ptr_not_null(*s1, "");
+	return old_start_huge;
+}
+
+static void
+shared_dirty_sets_destroy(tsdn_t *tsdn, real_sets_t *rs, hpa_shard_sets_t *sets,
+    hpa_shard_t *s0, hpa_shard_t *s1, bool old_start_huge) {
+	hpa_shard_destroy(tsdn, s0);
+	hpa_shard_destroy(tsdn, s1);
+	expect_zu_eq(
+	    atomic_load_zu(&sets->shared_dirty.total_nactive, ATOMIC_RELAXED),
+	    0, "");
+	expect_zu_eq(
+	    atomic_load_zu(&sets->shared_dirty.total_ndirty, ATOMIC_RELAXED), 0,
+	    "");
+	real_sets_destroy(tsdn, rs);
+	opt_experimental_hpa_start_huge_if_thp_always = old_start_huge;
+}
+
+static void
+test_hpa_alloc_n(tsdn_t *tsdn, hpa_shard_t *shard, size_t size, edata_t **out,
+    unsigned n) {
+	bool deferred = false;
+	for (unsigned i = 0; i < n; i++) {
+		out[i] = hpa_alloc(
+		    tsdn, shard, size, PAGE, false, false, false, &deferred);
+		assert_ptr_not_null(out[i], "");
+	}
+}
+
+static bool
+test_hpa_dalloc_n(
+    tsdn_t *tsdn, hpa_shard_t *shard, edata_t **arr, unsigned n) {
+	bool deferred = false;
+	for (unsigned i = 0; i < n; i++) {
+		hpa_dalloc(tsdn, shard, arr[i], &deferred);
+	}
+	return deferred;
+}
+
+static hpa_shard_nonderived_stats_t
+shard_nonderived_stats(tsdn_t *tsdn, hpa_shard_t *shard) {
+	hpa_shard_stats_t st;
+	memset(&st, 0, sizeof(st));
+	hpa_shard_stats_merge(tsdn, shard, &st);
+	return st.nonderived_stats;
+}
+
+TEST_BEGIN(test_shared_dirty_budget_gate) {
+	test_skip_if(!hpa_supported());
+
+	tsdn_t          *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t     *rs;
+	hpa_shard_opts_t opts = shared_dirty_default_opts();
+	hpa_shard_sets_t sets;
+	hpa_shard_t     *s0, *s1;
+	bool old_start_huge = shared_dirty_sets_boot(
+	    tsdn, &rs, NULL, &sets, &opts, &s0, &s1);
+
+	edata_t *e0[16], *e1[8];
+	test_hpa_alloc_n(tsdn, s0, PAGE, e0, 16);
+	test_hpa_alloc_n(tsdn, s1, PAGE, e1, 8);
+
+	/* s1 locally 4 > 1, but aggregate 4 <= 5: borrow s0's headroom. */
+	test_hpa_dalloc_n(tsdn, s1, e1, 4);
+	expect_u64_eq(shard_nonderived_stats(tsdn, s1).npurges, 0,
+	    "s1 should not purge while aggregate dirty <= aggregate budget");
+	expect_zu_eq(hpa_shard_sets_ndirty(&sets), 4, "");
+
+	/* One more free in s1 pushes aggregate to 5 > 4: s1 purges inline. */
+	test_hpa_dalloc_n(tsdn, s1, &e1[4], 1);
+	expect_u64_eq(shard_nonderived_stats(tsdn, s1).npurges, 5,
+	    "s1 should purge once aggregate dirty exceeds aggregate budget");
+
+	test_hpa_dalloc_n(tsdn, s1, &e1[5], 3);
+	test_hpa_dalloc_n(tsdn, s0, e0, 16);
+	shared_dirty_sets_destroy(tsdn, rs, &sets, s0, s1, old_start_huge);
+}
+TEST_END
+
+TEST_BEGIN(test_shared_dirty_deferred_notification) {
+	test_skip_if(!hpa_supported());
+
+	tsdn_t          *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t     *rs;
+	hpa_shard_opts_t opts = shared_dirty_default_opts();
+	opts.deferral_allowed = true;
+	hpa_shard_sets_t sets;
+	hpa_shard_t     *s0, *s1;
+	bool old_start_huge = shared_dirty_sets_boot(
+	    tsdn, &rs, NULL, &sets, &opts, &s0, &s1);
+
+	edata_t *e0[16], *e1[8];
+	test_hpa_alloc_n(tsdn, s0, PAGE, e0, 16);
+	test_hpa_alloc_n(tsdn, s1, PAGE, e1, 8);
+	expect_false(test_hpa_dalloc_n(tsdn, s1, e1, 4), "");
+
+	/* Quiet s0 (15/1 <= 3) pushes aggregate to 19/5 > 4; s1 needs purge. */
+	expect_true(test_hpa_dalloc_n(tsdn, s0, &e0[15], 1),
+	    "quiet shard free exceeding aggregate budget must signal work");
+	expect_u64_eq(hpa_time_until_deferred_work(tsdn, s0), DEFERRED_WORK_MAX,
+	    "");
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    DEFERRED_WORK_MIN, "");
+
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u64_eq(shard_nonderived_stats(tsdn, s0).npurges, 0, "");
+	expect_u64_eq(shard_nonderived_stats(tsdn, s1).npurges, 4, "");
+	expect_zu_eq(
+	    atomic_load_zu(&sets.shared_dirty.total_ndirty, ATOMIC_RELAXED), 1,
+	    "");
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    DEFERRED_WORK_MAX, "");
+
+	test_hpa_dalloc_n(tsdn, s1, &e1[4], 4);
+	test_hpa_dalloc_n(tsdn, s0, e0, 15);
+	shared_dirty_sets_destroy(tsdn, rs, &sets, s0, s1, old_start_huge);
+}
+TEST_END
+
+TEST_BEGIN(test_shared_dirty_hugify_gate) {
+	test_skip_if(!hpa_supported());
+	test_skip_if(HUGEPAGE_PAGES < 4);
+
+	tsdn_t          *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t     *rs;
+	size_t           chunk = HUGEPAGE / 4;
+	hpa_shard_opts_t opts = shared_dirty_default_opts();
+	opts.deferral_allowed = true;
+	opts.hugify_style = hpa_hugify_style_lazy;
+	opts.hugify_sync = true;
+	opts.hugification_threshold = 3 * chunk;
+
+	hpa_central_t    central;
+	hpa_shard_sets_t sets;
+	hpa_shard_t     *s0, *s1;
+	bool old_start_huge = shared_dirty_sets_boot(
+	    tsdn, &rs, &central, &sets, &opts, &s0, &s1);
+
+	edata_t *e0, *e1a[3], *e1b[3], *e1a_fill;
+	test_hpa_alloc_n(tsdn, s0, chunk, &e0, 1);
+	/* Case (a): borrow s0's headroom to hugify without purging. */
+	test_hpa_alloc_n(tsdn, s1, chunk, e1a, 3);
+	hpa_shard_do_deferred_work(tsdn, s1);
+	hpa_shard_nonderived_stats_t st1 = shard_nonderived_stats(tsdn, s1);
+	expect_u64_eq(st1.nhugifies, 1,
+	    "s1 should hugify using aggregate dirty headroom");
+	expect_u64_eq(st1.npurges, 0, "");
+
+	/* Case (b): g_dirty + nretained > g_max purges slab 1 to unblock slab 2. */
+	test_hpa_alloc_n(tsdn, s1, chunk, &e1a_fill, 1);
+	test_hpa_alloc_n(tsdn, s1, chunk, e1b, 3);
+	test_hpa_dalloc_n(tsdn, s1, &e1a_fill, 1);
+	hpa_shard_do_deferred_work(tsdn, s1);
+	st1 = shard_nonderived_stats(tsdn, s1);
+	expect_u64_gt(st1.npurges, 0,
+	    "s1 should purge to unblock hugification");
+	expect_u64_eq(st1.nhugifies, 2,
+	    "slab 2 should hugify once dirty pages are purged");
+
+	test_hpa_dalloc_n(tsdn, s1, e1b, 3);
+	test_hpa_dalloc_n(tsdn, s1, e1a, 3);
+	test_hpa_dalloc_n(tsdn, s0, &e0, 1);
+	shared_dirty_sets_destroy(tsdn, rs, &sets, s0, s1, old_start_huge);
+}
+TEST_END
+
 int
 main(void) {
 	return test_no_reentrancy(test_boot_layout, test_lazy_init,
 	    test_fork_hooks, test_pick_by_affinity, test_config_validate,
-	    test_stats_without_shards, test_stats_unbooted);
+	    test_stats_without_shards, test_stats_unbooted,
+	    test_shared_dirty_budget_gate,
+	    test_shared_dirty_deferred_notification,
+	    test_shared_dirty_hugify_gate);
 }

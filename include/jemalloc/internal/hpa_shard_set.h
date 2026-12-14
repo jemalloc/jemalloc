@@ -95,6 +95,9 @@ struct hpa_shard_sets_s {
 	edata_cache_t *edata_cache;
 
 	hpa_shard_set_t sets[HPA_SHARD_SET_NBANDS];
+
+	/* Aggregate dirty budget, isolated to avoid false sharing with sets. */
+	JEMALLOC_ALIGNED(CACHELINE) hpa_shared_dirty_t shared_dirty;
 };
 
 /*
