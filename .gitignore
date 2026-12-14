@@ -57,6 +57,7 @@ compile_commands.json
 /run_tests.out/
 
 /test/test.sh
+/test/check_summary_counts
 test/include/test/jemalloc_test.h
 test/include/test/jemalloc_test_defs.h
 

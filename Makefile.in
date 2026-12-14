@@ -449,7 +449,7 @@ TESTS_CPP_OBJS := $(TESTS_INTEGRATION_CPP_OBJS) $(TESTS_STRESS_CPP_OBJS)
 .PHONY: all dist build_doc_html build_doc_man build_doc
 .PHONY: install_bin install_include install_lib
 .PHONY: install_doc_html install_doc_man install_doc install
-.PHONY: tests check clean distclean relclean
+.PHONY: tests check check_summary check_summary_init clean distclean relclean
 
 .SECONDARY : $(PRIVATE_NAMESPACE_GEN_HDRS) $(TESTS_OBJS) $(TESTS_CPP_OBJS)
 
@@ -822,6 +822,20 @@ check_integration_decay: tests_integration check_integration_dir
 	$(MALLOC_CONF)="dirty_decay_ms:0,muzzy_decay_ms:0" $(SHELL) $(objroot)test/test.sh $(TESTS_INTEGRATION:$(srcroot)%.c=$(objroot)%) $(TESTS_INTEGRATION_CPP:$(srcroot)%.cpp=$(objroot)%)
 check_integration: tests_integration check_integration_dir
 	$(SHELL) $(objroot)test/test.sh $(TESTS_INTEGRATION:$(srcroot)%.c=$(objroot)%) $(TESTS_INTEGRATION_CPP:$(srcroot)%.cpp=$(objroot)%)
+# Aggregate every test.sh run above into one combined summary.  The shared
+# prerequisite runs once before the suites even under make -j, so the counts
+# file is truncated first.  Everything stays in one make DAG (no nested make)
+# so parallel builds and check runs in a single invocation stay ordered.
+# In aggregate mode test.sh reports failures through the counts file instead
+# of failing, so all suites run and the combined summary always prints; the
+# summary script still fails check when anything failed.
+check_unit check_integration check_integration_decay check_integration_prof: check_summary_init
+check_unit check_integration check_integration_decay check_integration_prof: export JEMALLOC_TEST_SUMMARY_FILE := $(objroot)test/check_summary_counts
+check_summary_init:
+	rm -f $(objroot)test/check_summary_counts
+check_summary: export JEMALLOC_TEST_AGGREGATE := 1
+check_summary: check_unit check_integration check_integration_decay check_integration_prof
+	@$(SHELL) $(srcroot)scripts/summarize_check.sh $(objroot)test/check_summary_counts
 analyze: tests_analyze analyze_dir
 ifeq ($(enable_prof), 1)
 	$(MALLOC_CONF)="prof:true" $(SHELL) $(objroot)test/test.sh $(TESTS_ANALYZE:$(srcroot)%.c=$(objroot)%)
@@ -831,7 +845,7 @@ endif
 stress: tests_stress stress_dir
 	$(SHELL) $(objroot)test/test.sh $(TESTS_STRESS:$(srcroot)%.c=$(objroot)%)
 	$(SHELL) $(objroot)test/test.sh $(TESTS_STRESS_CPP:$(srcroot)%.cpp=$(objroot)%)
-check: check_unit check_integration check_integration_decay check_integration_prof
+check: check_summary
 
 clean:
 	rm -f $(PRIVATE_NAMESPACE_HDRS)
@@ -858,6 +872,7 @@ clean:
 	rm -f $(TESTS_OBJS)
 	rm -f $(TESTS_OBJS:%.$(O)=%.d)
 	rm -f $(TESTS_OBJS:%.$(O)=%.out)
+	rm -f $(objroot)test/check_summary_counts
 	rm -f $(TESTS_CPP_OBJS:%.$(O)=%$(EXE))
 	rm -f $(TESTS_CPP_OBJS)
 	rm -f $(TESTS_CPP_OBJS:%.$(O)=%.d)
