@@ -157,6 +157,36 @@ emap_rtree_write_acquired(tsdn_t *tsdn, emap_t *emap, rtree_leaf_elm_t *elm_a,
 }
 
 bool
+emap_ensure_mapped(tsdn_t *tsdn, emap_t *emap, void *addr, size_t size) {
+	assert(addr != NULL);
+	assert(size > 0);
+#if RTREE_HEIGHT == 1
+	(void)tsdn;
+	(void)emap;
+	(void)addr;
+	(void)size;
+	return false;
+#else
+	EMAP_DECLARE_RTREE_CTX;
+	uintptr_t leaf_span = ZU(1) << rtree_leaf_maskbits();
+	uintptr_t cur = (uintptr_t)addr;
+	uintptr_t last = rtree_leafkey((uintptr_t)addr + size - 1);
+	while (true) {
+		if (rtree_leaf_elm_lookup(tsdn, &emap->rtree, rtree_ctx, cur,
+		        /* dependent */ false, /* init_missing */ true)
+		    == NULL) {
+			return true;
+		}
+		uintptr_t cur_key = rtree_leafkey(cur);
+		if (cur_key == last) {
+			return false;
+		}
+		cur = cur_key + leaf_span;
+	}
+#endif
+}
+
+bool
 emap_register_boundary(
     tsdn_t *tsdn, emap_t *emap, edata_t *edata, szind_t szind, bool slab) {
 	assert(edata_state_get(edata) == extent_state_active);
