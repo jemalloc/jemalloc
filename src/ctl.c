@@ -394,6 +394,7 @@ INDEX_PROTO(stats_arenas_i_hpa_shard_alloc_j)
 CTL_PROTO(stats_nhpa_shard_sets)
 CTL_PROTO(stats_hpa_shard_sets_i_size_max)
 CTL_PROTO(stats_hpa_shard_sets_i_nshards)
+CTL_PROTO(stats_hpa_shard_sets_i_active_nshards)
 CTL_HPA_PROTO_GEN(hpa_shard_sets_i)
 CTL_PROTO(stats_hpa_shard_sets_i_shards_j_initialized)
 CTL_HPA_PROTO_GEN(hpa_shard_sets_i_shards_j)
@@ -1079,6 +1080,7 @@ CTL_HPA_SHARD_NODE_GEN(hpa_shard_sets_i)
 static const ctl_named_node_t stats_hpa_shard_sets_i_node[] = {
     {NAME("size_max"), CTL(stats_hpa_shard_sets_i_size_max)},
     {NAME("nshards"), CTL(stats_hpa_shard_sets_i_nshards)},
+    {NAME("active_nshards"), CTL(stats_hpa_shard_sets_i_active_nshards)},
     CTL_HPA_NODES(hpa_shard_sets_i),
     {NAME("shards"), CHILD(indexed, stats_hpa_shard_sets_i_shards)}};
 static const ctl_named_node_t super_stats_hpa_shard_sets_i_node[] = {
@@ -1640,6 +1642,8 @@ ctl_hpa_shard_sets_init(tsdn_t *tsdn, const hpa_shard_sets_t *sets) {
 	for (unsigned i = 0; i < sets->nsets; i++) {
 		csets[i].size_max = sets->sets[i].size_max;
 		csets[i].nshards = sets->sets[i].nshards;
+		csets[i].active_nshards = hpa_shard_set_active_nshards(
+		    &sets->sets[i]);
 		csets[i].shards = slots;
 		slots += sets->sets[i].nshards;
 	}
@@ -1701,6 +1705,8 @@ ctl_hpa_shard_sets_refresh(tsdn_t *tsdn, ctl_arena_t *ctl_sarena) {
 	assert(ctl_stats->nhpa_shard_sets == sets->nsets);
 	for (unsigned i = 0; i < ctl_stats->nhpa_shard_sets; i++) {
 		ctl_hpa_shard_set_t *cset = &ctl_stats->hpa_shard_sets[i];
+		cset->active_nshards = hpa_shard_set_active_nshards(
+		    &sets->sets[i]);
 		memset(&cset->stats, 0, sizeof(cset->stats));
 		for (unsigned j = 0; j < cset->nshards; j++) {
 			ctl_hpa_shard_refresh(tsdn, &sets->sets[i], j, cset);
@@ -4706,6 +4712,8 @@ CTL_RO_CGEN(config_stats, stats_hpa_shard_sets_i_size_max,
     ctl_hpa_shard_set(mib[2])->size_max, size_t)
 CTL_RO_CGEN(config_stats, stats_hpa_shard_sets_i_nshards,
     ctl_hpa_shard_set(mib[2])->nshards, unsigned)
+CTL_RO_CGEN(config_stats, stats_hpa_shard_sets_i_active_nshards,
+    ctl_hpa_shard_set(mib[2])->active_nshards, unsigned)
 CTL_HPA_GEN(hpa_shard_sets_i, ctl_hpa_shard_set(mib[2])->stats.hpastats, mib[5])
 
 CTL_RO_CGEN(config_stats, stats_hpa_shard_sets_i_shards_j_initialized,

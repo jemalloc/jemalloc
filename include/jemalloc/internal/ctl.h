@@ -81,6 +81,7 @@ typedef struct ctl_hpa_shard_set_s {
 	/* The largest usable size the set serves, inclusive. */
 	size_t   size_max;
 	unsigned nshards;
+	unsigned active_nshards;
 	/* The set's shards added up. */
 	ctl_hpa_stats_t stats;
 	/* The set's nshards shards, created or not. */
