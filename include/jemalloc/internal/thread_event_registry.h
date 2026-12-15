@@ -62,7 +62,12 @@ struct te_base_cb_s {
 	te_enabled_t (*enabled)(void);
 	uint64_t (*new_event_wait)(tsd_t *tsd);
 	uint64_t (*postponed_event_wait)(tsd_t *tsd);
-	void (*event_handler)(tsd_t *tsd);
+	/*
+	 * Handle the event for one direction.  Return 0 to keep the wait
+	 * already scheduled before the call, or a non-zero wait (in bytes from
+	 * current) to reschedule this event.
+	 */
+	uint64_t (*event_handler)(tsd_t *tsd, bool is_alloc);
 };
 
 extern te_base_cb_t *te_alloc_handlers[te_alloc_count];

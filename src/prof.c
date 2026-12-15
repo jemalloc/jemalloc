@@ -361,11 +361,12 @@ prof_sample_new_event_wait(tsd_t *tsd) {
 #endif
 }
 
-static void
-prof_sample_event_handler(tsd_t *tsd) {
+static uint64_t
+prof_sample_event_handler(tsd_t *tsd, bool is_alloc) {
+	(void)is_alloc;
 	cassert(config_prof);
 	if (prof_interval == 0 || !prof_active_get_unlocked()) {
-		return;
+		return 0;
 	}
 	uint64_t last_event = thread_allocated_last_event_get(tsd);
 	uint64_t last_sample_event = tsd_prof_sample_last_event_get(tsd);
@@ -375,6 +376,7 @@ prof_sample_event_handler(tsd_t *tsd) {
 	if (counter_accum(tsd_tsdn(tsd), &prof_idump_accumulated, elapsed)) {
 		prof_idump(tsd_tsdn(tsd));
 	}
+	return 0;
 }
 
 uint64_t

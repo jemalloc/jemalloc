@@ -39,9 +39,11 @@ peak_event_postponed_event_wait(tsd_t *tsd) {
 	return TE_MIN_START_WAIT;
 }
 
-static void
-peak_event_handler(tsd_t *tsd) {
+static uint64_t
+peak_event_handler(tsd_t *tsd, bool is_alloc) {
+	(void)is_alloc;
 	peak_event_update(tsd);
+	return 0;
 }
 
 static te_enabled_t

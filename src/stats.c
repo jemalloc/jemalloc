@@ -2963,8 +2963,9 @@ stats_dump(const char *opts) {
 	}
 }
 
-static void
-stats_interval_event_handler(tsd_t *tsd) {
+static uint64_t
+stats_interval_event_handler(tsd_t *tsd, bool is_alloc) {
+	(void)is_alloc;
 	uint64_t last_event = thread_allocated_last_event_get(tsd);
 	uint64_t last_sample_event = tsd_stats_interval_last_event_get(tsd);
 	tsd_stats_interval_last_event_set(tsd, last_event);
@@ -2975,6 +2976,7 @@ stats_interval_event_handler(tsd_t *tsd) {
 	        tsd_tsdn(tsd), &stats_interval_accumulated, elapsed)) {
 		stats_dump(opt_stats_interval_opts);
 	}
+	return 0;
 }
 
 static te_enabled_t

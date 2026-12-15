@@ -122,22 +122,20 @@ handler_wrapper(tsd_t *tsd, bool is_alloc, size_t cb_idx) {
 	static uint64_t te_user_new_event_wait_##i(tsd_t *tsd) {               \
 		return new_event_wait(i);                                      \
 	}                                                                      \
-	static void te_user_alloc_handler_call##i(tsd_t *tsd) {                \
-		handler_wrapper(tsd, true, i);                                 \
-	}                                                                      \
-	static void te_user_dalloc_handler_call##i(tsd_t *tsd) {               \
-		handler_wrapper(tsd, false, i);                                \
+	static uint64_t te_user_handler_call##i(tsd_t *tsd, bool is_alloc) {   \
+		handler_wrapper(tsd, is_alloc, i);                             \
+		return 0;                                                      \
 	}                                                                      \
 	static te_base_cb_t user_alloc_handler##i = {                          \
 	    .enabled = &te_user_alloc_enabled##i,                              \
 	    .new_event_wait = &te_user_new_event_wait_##i,                     \
 	    .postponed_event_wait = &postponed_event_wait,                     \
-	    .event_handler = &te_user_alloc_handler_call##i};                  \
+	    .event_handler = &te_user_handler_call##i};                        \
 	static te_base_cb_t user_dalloc_handler##i = {                         \
 	    .enabled = &te_user_dalloc_enabled##i,                             \
 	    .new_event_wait = &te_user_new_event_wait_##i,                     \
 	    .postponed_event_wait = &postponed_event_wait,                     \
-	    .event_handler = &te_user_dalloc_handler_call##i}
+	    .event_handler = &te_user_handler_call##i}
 
 TE_USER_HANDLER_BINDING_IDX(0);
 TE_USER_HANDLER_BINDING_IDX(1);

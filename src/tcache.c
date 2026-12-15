@@ -355,11 +355,12 @@ tcache_try_gc_bin(
 	return ret;
 }
 
-static void
-tcache_gc_event(tsd_t *tsd) {
+static uint64_t
+tcache_gc_event(tsd_t *tsd, bool is_alloc) {
+	(void)is_alloc;
 	tcache_t *tcache = tcache_get(tsd);
 	if (tcache == NULL) {
-		return;
+		return 0;
 	}
 
 	tcache_slow_t *tcache_slow = tsd_tcache_slowp_get(tsd);
@@ -367,7 +368,7 @@ tcache_gc_event(tsd_t *tsd) {
 
 	uint64_t elapsed = nstime_ns_since(&tcache_slow->last_gc_time);
 	if (elapsed < timer_scale_apply(TCACHE_GC_INTERVAL_NS)) {
-		return;
+		return 0;
 	}
 	nstime_iadd(&tcache_slow->last_gc_time, elapsed);
 
@@ -393,7 +394,7 @@ tcache_gc_event(tsd_t *tsd) {
 	tcache_slow->next_gc_bin_small = szind_small;
 
 	if (tcache_nbins <= SC_NBINS) {
-		return;
+		return 0;
 	}
 
 	/* Flush at most TCACHE_GC_LARGE_NBINS_MAX large bins at a time. */
@@ -409,6 +410,7 @@ tcache_gc_event(tsd_t *tsd) {
 		}
 	}
 	tcache_slow->next_gc_bin_large = szind_large;
+	return 0;
 }
 
 void *
