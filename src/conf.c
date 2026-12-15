@@ -415,17 +415,22 @@ validate_hpa_settings(void) {
 
 /*
  * Parses a hpa_shard_sets_nshards value into config: "disabled" to turn shard
- * sets off, or up to HPA_SHARD_SET_NBANDS shard counts separated by '|', one
- * per band from the smallest.  Bands without a count get 0, joining the set of
- * the band below.  The first count must not be 0, and none may exceed
- * HPA_MAX_SHARDS_PER_SET.  A malformed value leaves config disabled.  Returns
- * true if the value is malformed.
+ * sets off, "auto" for dynamic contention-driven 4-band sizing, or up to
+ * HPA_SHARD_SET_NBANDS shard counts separated by '|', one per band from the
+ * smallest.  Bands without a count get 0, joining the set of the band below.
+ * The first count must not be 0, and none may exceed HPA_MAX_SHARDS_PER_SET.
+ * A malformed value leaves config disabled.  Returns true if the value is
+ * malformed.
  */
 JET_EXTERN bool
 conf_parse_hpa_shard_sets_nshards(
     const char *v, size_t vlen, hpa_shard_sets_config_t *config) {
 	memset(config, 0, sizeof(*config));
 	if (vlen == 8 && strncmp(v, "disabled", 8) == 0) {
+		return false;
+	}
+	if (vlen == 4 && strncmp(v, "auto", 4) == 0) {
+		config->mode = hpa_shard_sets_mode_auto;
 		return false;
 	}
 	const char *cur = v;

@@ -110,8 +110,14 @@ TEST_BEGIN(test_parse_replaces_layout) {
 	expect_d_eq(config.mode, hpa_shard_sets_mode_fixed, "");
 	expect_nshards(&config, "8", expected);
 
-	/* "disabled" turns shard sets back off and clears the prior layout. */
+	/* "auto" enables dynamic 4-band sizing and clears the prior layout. */
 	unsigned none[HPA_SHARD_SET_NBANDS] = {0};
+	expect_false(parse("auto", &config), "");
+	expect_d_eq(config.mode, hpa_shard_sets_mode_auto, "");
+	expect_true(hpa_shard_sets_config_enabled(&config), "");
+	expect_nshards(&config, "auto", none);
+
+	/* "disabled" turns shard sets back off and clears the prior layout. */
 	expect_false(parse("disabled", &config), "");
 	expect_d_eq(config.mode, hpa_shard_sets_mode_disabled, "");
 	expect_false(hpa_shard_sets_config_enabled(&config), "");
