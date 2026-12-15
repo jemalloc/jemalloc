@@ -66,22 +66,34 @@ struct hpa_shard_set_s {
 	malloc_mutex_t init_mtx;
 };
 
+/* Configuration mode for HPA shard sets. */
+typedef enum {
+	hpa_shard_sets_mode_disabled = 0,
+	hpa_shard_sets_mode_fixed,
+} hpa_shard_sets_mode_t;
+
 /* Configuration used to construct the shard sets. */
 typedef struct hpa_shard_sets_config_s hpa_shard_sets_config_t;
 struct hpa_shard_sets_config_s {
+	hpa_shard_sets_mode_t mode;
 	/*
 	 * The number of shards in the set each band starts, or 0 for a band
-	 * that joins the set of the band below it.  nshards[0] must not be 0.
+	 * that joins the set of the band below it.  When enabled, nshards[0]
+	 * must not be 0.
 	 */
 	unsigned nshards[HPA_SHARD_SET_NBANDS];
 };
 
+static inline bool
+hpa_shard_sets_config_enabled(const hpa_shard_sets_config_t *config) {
+	return config->mode != hpa_shard_sets_mode_disabled;
+}
+
 /*
- * Options for size-routed HPA shard sets.  opt_hpa_shard_sets selects the
- * layout configured by opt_hpa_shard_sets_nshards, a shard count per band;
- * otherwise every arena has its own hpa shard.
+ * Option for size-routed HPA shard sets.  When disabled (the default), every
+ * arena has its own HPA shard; otherwise arenas route allocations through the
+ * global shard sets configured by opt_hpa_shard_sets_nshards.
  */
-extern bool                    opt_hpa_shard_sets;
 extern hpa_shard_sets_config_t opt_hpa_shard_sets_nshards;
 
 struct hpa_shard_sets_s {

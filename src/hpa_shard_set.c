@@ -30,6 +30,9 @@ hpa_shard_sets_usize_max(size_t slab_max_alloc) {
 bool
 hpa_shard_sets_config_validate(
     const hpa_shard_sets_config_t *config, size_t slab_max_alloc) {
+	if (!hpa_shard_sets_config_enabled(config)) {
+		return true;
+	}
 	/* The first band has no band below it to join. */
 	if (config->nshards[0] == 0) {
 		return true;

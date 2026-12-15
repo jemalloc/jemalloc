@@ -414,19 +414,22 @@ validate_hpa_settings(void) {
 }
 
 /*
- * Parses a hpa_shard_sets_nshards value into config: up to
- * HPA_SHARD_SET_NBANDS shard counts separated by '|', one per band from the
- * smallest.  Bands without a count get 0, joining the set of the band below.
- * The first count must not be 0, and none may exceed HPA_MAX_SHARDS_PER_SET.
- * A malformed value configures nothing.  Returns true if the value is
- * malformed.
+ * Parses a hpa_shard_sets_nshards value into config: "disabled" to turn shard
+ * sets off, or up to HPA_SHARD_SET_NBANDS shard counts separated by '|', one
+ * per band from the smallest.  Bands without a count get 0, joining the set of
+ * the band below.  The first count must not be 0, and none may exceed
+ * HPA_MAX_SHARDS_PER_SET.  A malformed value leaves config disabled.  Returns
+ * true if the value is malformed.
  */
 JET_EXTERN bool
 conf_parse_hpa_shard_sets_nshards(
     const char *v, size_t vlen, hpa_shard_sets_config_t *config) {
+	memset(config, 0, sizeof(*config));
+	if (vlen == 8 && strncmp(v, "disabled", 8) == 0) {
+		return false;
+	}
 	const char *cur = v;
 	const char *end = v + vlen;
-	memset(config, 0, sizeof(*config));
 	for (unsigned i = 0; i < HPA_SHARD_SET_NBANDS; i++) {
 		char *num_end;
 		set_errno(0);
@@ -443,6 +446,7 @@ conf_parse_hpa_shard_sets_nshards(
 		}
 		config->nshards[i] = (unsigned)nshards;
 		if (num_end == end) {
+			config->mode = hpa_shard_sets_mode_fixed;
 			return false;
 		}
 		cur = num_end + 1;
@@ -944,7 +948,6 @@ malloc_conf_init_helper(sc_data_t *sc_data,
 				CONF_CONTINUE;
 			}
 
-			CONF_HANDLE_BOOL(opt_hpa_shard_sets, "hpa_shard_sets")
 			if (CONF_MATCH("hpa_shard_sets_nshards")) {
 				if (conf_parse_hpa_shard_sets_nshards(v, vlen,
 				        &opt_hpa_shard_sets_nshards)) {

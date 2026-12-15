@@ -73,6 +73,7 @@ real_sets_create(tsdn_t *tsdn) {
 	/* Set 0 is the first band, set 1 every larger size the HPA serves. */
 	hpa_shard_sets_config_t config;
 	memset(&config, 0, sizeof(config));
+	config.mode = hpa_shard_sets_mode_fixed;
 	config.nshards[0] = 4;
 	config.nshards[1] = 4;
 
@@ -180,6 +181,8 @@ TEST_BEGIN(test_boot_layout) {
 	real_sets_t *rs = real_sets_create(tsdn);
 	for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
 		hpa_shard_sets_config_t config;
+		memset(&config, 0, sizeof(config));
+		config.mode = hpa_shard_sets_mode_fixed;
 		memcpy(config.nshards, cases[c].nshards,
 		    sizeof(config.nshards));
 		hpa_shard_opts_t opts = opt_hpa_opts;
@@ -322,6 +325,9 @@ TEST_END
 TEST_BEGIN(test_config_validate) {
 	hpa_shard_sets_config_t config;
 	memset(&config, 0, sizeof(config));
+	expect_true(hpa_shard_sets_config_validate(&config, HUGEPAGE),
+	    "disabled config should not validate for boot");
+	config.mode = hpa_shard_sets_mode_fixed;
 	config.nshards[0] = 4;
 	expect_false(hpa_shard_sets_config_validate(&config, HUGEPAGE),
 	    "one set for every size rejected");

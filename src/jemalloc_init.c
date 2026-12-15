@@ -543,13 +543,14 @@ malloc_init_hard(void) {
 		 * allocates from them, and before any mallctl() can initialize
 		 * ctl, which records them in the shape they were booted with.
 		 */
-		bool use_hpa_shard_sets = opt_hpa_shard_sets;
+		bool use_hpa_shard_sets = hpa_shard_sets_config_enabled(
+		    &opt_hpa_shard_sets_nshards);
 		if (use_hpa_shard_sets
 		    && hpa_shard_sets_config_validate(
 		        &opt_hpa_shard_sets_nshards,
 		        opt_hpa_opts.slab_max_alloc)) {
 			malloc_printf(
-			    "<jemalloc>: Invalid or missing "
+			    "<jemalloc>: Invalid "
 			    "hpa_shard_sets_nshards; %s.\n",
 			    opt_abort_conf ? "aborting"
 			                   : "using an HPA shard per arena");
