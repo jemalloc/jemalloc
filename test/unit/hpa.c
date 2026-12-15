@@ -2,6 +2,7 @@
 
 #include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa.h"
+#include "jemalloc/internal/hpa_utils.h"
 #include "jemalloc/internal/nstime.h"
 
 #define SHARD_IND 111
@@ -337,14 +338,25 @@ defer_test_purge(void *ptr, size_t size) {
 	++ndefer_purge_calls;
 }
 
-static bool defer_vectorized_purge_called = false;
+static size_t ndefer_vec_purge_calls = 0;
 static bool
 defer_vectorized_purge(void *vec, size_t vlen, size_t nbytes) {
 	(void)vec;
+	(void)vlen;
 	(void)nbytes;
 	++ndefer_purge_calls;
-	defer_vectorized_purge_called = true;
+	++ndefer_vec_purge_calls;
 	return false;
+}
+
+static bool defer_vec_purge_didfail = false;
+static bool
+defer_vectorized_purge_fail(void *vec, size_t vlen, size_t nbytes) {
+	(void)vec;
+	(void)vlen;
+	(void)nbytes;
+	defer_vec_purge_didfail = true;
+	return true;
 }
 
 static size_t ndefer_hugify_calls = 0;
@@ -369,6 +381,18 @@ defer_test_curtime(nstime_t *r_time, bool first_reading) {
 static uint64_t
 defer_test_ms_since(nstime_t *past_time) {
 	return (nstime_ns(&defer_curtime) - nstime_ns(past_time)) / 1000 / 1000;
+}
+
+static void
+hpa_test_hooks_defer_init(hpa_hooks_t *hooks) {
+	hooks->map = &defer_test_map;
+	hooks->unmap = &defer_test_unmap;
+	hooks->purge = &defer_test_purge;
+	hooks->hugify = &defer_test_hugify;
+	hooks->dehugify = &defer_test_dehugify;
+	hooks->curtime = &defer_test_curtime;
+	hooks->ms_since = &defer_test_ms_since;
+	hooks->vectorized_purge = &defer_vectorized_purge;
 }
 
 TEST_BEGIN(test_sec_trim_disabled) {
@@ -718,18 +742,6 @@ TEST_BEGIN(test_min_purge_interval) {
 }
 TEST_END
 
-static void
-hpa_test_hooks_defer_init(hpa_hooks_t *hooks) {
-	hooks->map = &defer_test_map;
-	hooks->unmap = &defer_test_unmap;
-	hooks->purge = &defer_test_purge;
-	hooks->hugify = &defer_test_hugify;
-	hooks->dehugify = &defer_test_dehugify;
-	hooks->curtime = &defer_test_curtime;
-	hooks->ms_since = &defer_test_ms_since;
-	hooks->vectorized_purge = &defer_vectorized_purge;
-}
-
 TEST_BEGIN(test_timer_scale_hugify_delay) {
 	test_skip_if(!hpa_supported());
 	unsigned old_scale = timer_scale_get();
@@ -913,7 +925,7 @@ TEST_BEGIN(test_vectorized_opt_eq_zero) {
 	opts.deferral_allowed = true;
 	opts.min_purge_interval_ms = 0;
 
-	defer_vectorized_purge_called = false;
+	ndefer_vec_purge_calls = 0;
 	ndefer_purge_calls = 0;
 
 	hpa_shard_t *shard = create_test_data(&hooks, &opts);
@@ -926,7 +938,7 @@ TEST_BEGIN(test_vectorized_opt_eq_zero) {
 	hpa_dalloc(tsdn, shard, edata, &deferred_work_generated);
 	hpa_shard_do_deferred_work(tsdn, shard);
 
-	expect_false(defer_vectorized_purge_called, "No vec purge");
+	expect_zu_eq(0, ndefer_vec_purge_calls, "No vec purge");
 	expect_zu_eq(1, ndefer_purge_calls, "Expect purge");
 
 	destroy_test_data(shard);
@@ -938,20 +950,13 @@ TEST_BEGIN(test_starts_huge) {
 	    || !config_stats);
 
 	hpa_hooks_t hooks;
-	hooks.map = &defer_test_map;
-	hooks.unmap = &defer_test_unmap;
-	hooks.purge = &defer_test_purge;
-	hooks.hugify = &defer_test_hugify;
-	hooks.dehugify = &defer_test_dehugify;
-	hooks.curtime = &defer_test_curtime;
-	hooks.ms_since = &defer_test_ms_since;
-	hooks.vectorized_purge = &defer_vectorized_purge;
+	hpa_test_hooks_defer_init(&hooks);
 
 	hpa_shard_opts_t opts = test_hpa_shard_opts_aggressive();
 	opts.deferral_allowed = true;
 	opts.min_purge_interval_ms = 0;
 
-	defer_vectorized_purge_called = false;
+	ndefer_vec_purge_calls = 0;
 	ndefer_purge_calls = 0;
 
 	hpa_shard_t *shard = create_test_data(&hooks, &opts);
@@ -1607,18 +1612,10 @@ TEST_BEGIN(test_eager_no_hugify_on_threshold) {
 }
 TEST_END
 
-TEST_BEGIN(test_hpa_hugify_style_none_huge_no_syscall) {
-	test_skip_if(!hpa_supported() || (opt_process_madvise_max_batch != 0));
-
+static void
+check_hpa_hugify_style_none(bool force_thp_always, bool expect_huge) {
 	hpa_hooks_t hooks;
-	hooks.map = &defer_test_map;
-	hooks.unmap = &defer_test_unmap;
-	hooks.purge = &defer_test_purge;
-	hooks.hugify = &defer_test_hugify;
-	hooks.dehugify = &defer_test_dehugify;
-	hooks.curtime = &defer_test_curtime;
-	hooks.ms_since = &defer_test_ms_since;
-	hooks.vectorized_purge = &defer_vectorized_purge;
+	hpa_test_hooks_defer_init(&hooks);
 
 	hpa_shard_opts_t opts = test_hpa_shard_opts_aggressive();
 	opts.deferral_allowed = true;
@@ -1634,50 +1631,69 @@ TEST_BEGIN(test_hpa_hugify_style_none_huge_no_syscall) {
 	/* Current time = 10ms */
 	nstime_init(&defer_curtime, 10 * 1000 * 1000);
 
-	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+	system_thp_mode_t old_mode = init_system_thp_mode;
+	if (force_thp_always) {
+		init_system_thp_mode = system_thp_mode_always;
+	}
+
+	tsdn_t   *tsdn = tsd_tsdn(tsd_fetch());
 	const int nallocs = (int)HUGEPAGE_PAGES;
 	edata_t **edatas = malloc(nallocs * sizeof(edata_t *));
 	assert_ptr_not_null(edatas, "Unexpected malloc failure");
+	ndefer_hugify_calls = 0;
+	ndefer_dehugify_calls = 0;
 	ndefer_purge_calls = 0;
 	for (int i = 0; i < nallocs / 2; i++) {
-		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false,
-		    false, false, &deferred_work_generated);
+		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+		    false, &deferred_work_generated);
 		expect_ptr_not_null(edatas[i], "Unexpected null edata");
 	}
 	hpdata_t *ps = psset_pick_alloc(&shard->psset, PAGE);
-	expect_false(
-	    hpdata_huge_get(ps), "style=none, thp=madvise, should be non-huge");
+	assert_ptr_not_null(ps, "Unexpected null page");
+	expect_b_eq(hpdata_huge_get(ps), expect_huge,
+	    "Unexpected initial huge state for hugify_style=none");
 
-	ndefer_hugify_calls = 0;
 	ndefer_purge_calls = 0;
 	hpa_shard_do_deferred_work(tsdn, shard);
-	expect_zu_eq(ndefer_hugify_calls, 0, "Hugify none, no syscall");
-	ps = psset_pick_alloc(&shard->psset, PAGE);
-	expect_ptr_not_null(ps, "Unexpected null page");
-	expect_false(
-	    hpdata_huge_get(ps), "style=none, thp=madvise, should be non-huge");
+	expect_zu_eq(ndefer_hugify_calls, 0, "style=none, no syscall");
+	if (expect_huge) {
+		expect_zu_eq(ndefer_dehugify_calls, 0, "style=none, no syscall");
+		expect_zu_eq(ndefer_purge_calls, 1, "purge should happen");
+	} else {
+		ps = psset_pick_alloc(&shard->psset, PAGE);
+		expect_ptr_not_null(ps, "Unexpected null page");
+		expect_false(hpdata_huge_get(ps),
+		    "style=none, thp=madvise, should be non-huge");
+	}
 
 	destroy_test_data(shard);
 	free(edatas);
+	if (force_thp_always) {
+		init_system_thp_mode = old_mode;
+	}
+}
+
+TEST_BEGIN(test_hpa_hugify_style_none_huge_no_syscall) {
+	test_skip_if(!hpa_supported() || (opt_process_madvise_max_batch != 0));
+	check_hpa_hugify_style_none(
+	    /* force_thp_always */ false, /* expect_huge */ false);
+}
+TEST_END
+
+TEST_BEGIN(test_hpa_hugify_style_none_huge_no_syscall_thp_always) {
+	test_skip_if(!hpa_supported() || (opt_process_madvise_max_batch != 0)
+	    || !opt_experimental_hpa_start_huge_if_thp_always);
+	check_hpa_hugify_style_none(
+	    /* force_thp_always */ true, /* expect_huge */ true);
 }
 TEST_END
 
 TEST_BEGIN(test_experimental_hpa_enforce_hugify) {
 	test_skip_if(!hpa_supported() || (opt_process_madvise_max_batch != 0)
-	    || !config_stats);
-
-	bool old_opt_value = opt_experimental_hpa_enforce_hugify;
-	opt_experimental_hpa_enforce_hugify = true;
+	    || !config_stats || !opt_experimental_hpa_enforce_hugify);
 
 	hpa_hooks_t hooks;
-	hooks.map = &defer_test_map;
-	hooks.unmap = &defer_test_unmap;
-	hooks.purge = &defer_test_purge;
-	hooks.hugify = &defer_test_hugify;
-	hooks.dehugify = &defer_test_dehugify;
-	hooks.curtime = &defer_test_curtime;
-	hooks.ms_since = &defer_test_ms_since;
-	hooks.vectorized_purge = &defer_vectorized_purge;
+	hpa_test_hooks_defer_init(&hooks);
 
 	/* Use eager so hugify would normally not be made on threshold */
 	hpa_shard_opts_t opts = test_hpa_shard_opts_default;
@@ -1695,13 +1711,13 @@ TEST_BEGIN(test_experimental_hpa_enforce_hugify) {
 	bool         deferred_work_generated = false;
 	nstime_init2(&defer_curtime, 100, 0);
 
-	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+	tsdn_t   *tsdn = tsd_tsdn(tsd_fetch());
 	const int nallocs = (int)(HUGEPAGE_PAGES * 95 / 100);
 	edata_t **edatas = malloc(nallocs * sizeof(edata_t *));
 	assert_ptr_not_null(edatas, "Unexpected malloc failure");
 	for (int i = 0; i < nallocs; i++) {
-		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false,
-		    false, false, &deferred_work_generated);
+		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+		    false, &deferred_work_generated);
 		expect_ptr_not_null(edatas[i], "Unexpected null edata");
 	}
 
@@ -1727,15 +1743,14 @@ TEST_BEGIN(test_experimental_hpa_enforce_hugify) {
 	    "Should have triggered dehugify syscall with eager style");
 
 	for (int i = 0; i < nallocs / 2; i++) {
-		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false,
-		    false, false, &deferred_work_generated);
+		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+		    false, &deferred_work_generated);
 		expect_ptr_not_null(edatas[i], "Unexpected null edata");
 	}
 	ndefer_hugify_calls = 0;
 	hpa_shard_do_deferred_work(tsdn, shard);
 	expect_zu_eq(ndefer_hugify_calls, 1, "");
 
-	opt_experimental_hpa_enforce_hugify = old_opt_value;
 	destroy_test_data(shard);
 	free(edatas);
 }
@@ -2013,6 +2028,369 @@ TEST_BEGIN(test_emap_oom_on_grow) {
 }
 TEST_END
 
+TEST_BEGIN(test_hpa_sec) {
+	test_skip_if(!hpa_supported());
+
+	hpa_hooks_t hooks;
+	hpa_test_hooks_defer_init(&hooks);
+
+	hpa_shard_opts_t opts = test_hpa_shard_opts_aggressive();
+	opts.dirty_mult = FXP_INIT_PERCENT(10);
+	opts.purge_threshold = PAGE;
+	opts.hugify_style = hpa_hugify_style_lazy;
+
+	enum { NALLOCS = 8 };
+	sec_opts_t sec_opts = {0};
+	sec_opts.nshards = 1;
+	sec_opts.max_alloc = 2 * PAGE;
+	sec_opts.max_bytes = NALLOCS * PAGE;
+
+	hpa_shard_t *shard = create_test_data_with_sec(&hooks, &opts, &sec_opts);
+	bool         deferred_work_generated = false;
+	tsdn_t      *tsdn = tsd_tsdn(tsd_fetch());
+	size_t       min_nallocs, target_nallocs;
+	sec_calc_nallocs_for_size(
+	    &shard->sec, PAGE, &min_nallocs, &target_nallocs);
+
+	/* alloc 1 PAGE, confirm sec has fill_extra bytes. */
+	edata_t *edata1 = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+	    false, &deferred_work_generated);
+	expect_ptr_not_null(edata1, "Unexpected null edata");
+	hpa_shard_stats_t hpa_stats;
+	memset(&hpa_stats, 0, sizeof(hpa_shard_stats_t));
+	hpa_shard_stats_merge(tsdn, shard, &hpa_stats);
+	expect_zu_eq(hpa_stats.psset_stats.merged.nactive, target_nallocs, "");
+	expect_zu_eq(hpa_stats.secstats.bytes, (target_nallocs - 1) * PAGE,
+	    "sec should have extra pages");
+	expect_u64_eq(
+	    hpa_stats.nonderived_stats.hpa_alloc_extents[target_nallocs],
+	    (uint64_t)1, "");
+
+	/* Alloc/dealloc NALLOCS times and confirm extents are in sec. */
+	edata_t *edatas[NALLOCS];
+	size_t   expected_nactive = NALLOCS + target_nallocs;
+	for (int i = 0; i < NALLOCS; i++) {
+		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+		    false, &deferred_work_generated);
+		expect_ptr_not_null(edatas[i], "Unexpected null edata");
+	}
+	memset(&hpa_stats, 0, sizeof(hpa_shard_stats_t));
+	hpa_shard_stats_merge(tsdn, shard, &hpa_stats);
+	expect_zu_eq(
+	    hpa_stats.psset_stats.merged.nactive, expected_nactive, "");
+	expect_zu_eq(hpa_stats.secstats.bytes, (target_nallocs - 1) * PAGE,
+	    "multiple refills (every target_nallocs allocations)");
+	const uint64_t expected_nsuccesses =
+	    (uint64_t)((NALLOCS + 1 + target_nallocs - 1) / target_nallocs);
+	expect_u64_eq(
+	    hpa_stats.nonderived_stats.hpa_alloc_extents[target_nallocs],
+	    expected_nsuccesses, "");
+
+	for (int i = 0; i < NALLOCS - 1; i++) {
+		hpa_dalloc(tsdn, shard, edatas[i], &deferred_work_generated);
+	}
+	memset(&hpa_stats, 0, sizeof(hpa_shard_stats_t));
+	hpa_shard_stats_merge(tsdn, shard, &hpa_stats);
+	expect_zu_eq(
+	    hpa_stats.psset_stats.merged.nactive, expected_nactive, "");
+	expect_zu_eq(
+	    hpa_stats.secstats.bytes, sec_opts.max_bytes, "sec should be full");
+
+	/* This one should flush 1 + 0.25 * NALLOCS extents. */
+	const size_t flushed_extents = 1 + NALLOCS / 4;
+	const size_t expected_nactive_minus_flushed = expected_nactive
+	    - flushed_extents;
+	hpa_dalloc(tsdn, shard, edatas[NALLOCS - 1], &deferred_work_generated);
+	memset(&hpa_stats, 0, sizeof(hpa_shard_stats_t));
+	hpa_shard_stats_merge(tsdn, shard, &hpa_stats);
+	expect_zu_eq(hpa_stats.psset_stats.merged.nactive,
+	    expected_nactive_minus_flushed, "");
+	expect_zu_eq(hpa_stats.psset_stats.merged.ndirty, flushed_extents, "");
+	expect_zu_eq(hpa_stats.secstats.bytes, 0.75 * sec_opts.max_bytes,
+	    "sec should be full");
+
+	/* Next allocation should come from SEC and not increase active. */
+	edata_t *edata2 = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+	    false, &deferred_work_generated);
+	expect_ptr_not_null(edata2, "Unexpected null edata");
+	memset(&hpa_stats, 0, sizeof(hpa_shard_stats_t));
+	hpa_shard_stats_merge(tsdn, shard, &hpa_stats);
+	expect_zu_eq(hpa_stats.psset_stats.merged.nactive,
+	    expected_nactive_minus_flushed, "");
+	expect_zu_eq(hpa_stats.secstats.bytes, 0.75 * sec_opts.max_bytes - PAGE,
+	    "sec should have max_bytes minus one page that just came from it");
+
+	/* Return this one and confirm it stays in the cache. */
+	hpa_dalloc(tsdn, shard, edata2, &deferred_work_generated);
+	memset(&hpa_stats, 0, sizeof(hpa_shard_stats_t));
+	hpa_shard_stats_merge(tsdn, shard, &hpa_stats);
+	expect_zu_eq(hpa_stats.psset_stats.merged.nactive,
+	    expected_nactive_minus_flushed, "");
+	expect_zu_eq(hpa_stats.psset_stats.merged.ndirty, flushed_extents, "");
+	expect_zu_eq(hpa_stats.secstats.bytes, 0.75 * sec_opts.max_bytes, "");
+
+	destroy_test_data(shard);
+}
+TEST_END
+
+TEST_BEGIN(test_vectorized_failure_fallback) {
+	test_skip_if(!hpa_supported() || (opt_process_madvise_max_batch == 0));
+
+	hpa_hooks_t hooks;
+	hpa_test_hooks_defer_init(&hooks);
+	hooks.vectorized_purge = &defer_vectorized_purge_fail;
+	defer_vec_purge_didfail = false;
+	ndefer_purge_calls = 0;
+
+	hpa_shard_opts_t opts = test_hpa_shard_opts_default;
+	opts.deferral_allowed = true;
+	opts.min_purge_interval_ms = 0;
+
+	hpa_shard_t *shard = create_test_data(&hooks, &opts);
+	bool         deferred_work_generated = false;
+	nstime_init(&defer_curtime, 0);
+	tsdn_t  *tsdn = tsd_tsdn(tsd_fetch());
+	edata_t *edata = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false, false,
+	    &deferred_work_generated);
+	expect_ptr_not_null(edata, "Unexpected null edata");
+	hpa_dalloc(tsdn, shard, edata, &deferred_work_generated);
+	hpa_shard_do_deferred_work(tsdn, shard);
+
+	expect_true(defer_vec_purge_didfail, "Expect vec purge fail");
+	expect_zu_eq(1, ndefer_purge_calls, "Expect non-vec purge");
+	ndefer_purge_calls = 0;
+
+	destroy_test_data(shard);
+}
+TEST_END
+
+static void
+check_vectorized_purge_batching(
+    size_t expected_vec_purges, bool expect_no_hugify_change) {
+	hpa_hooks_t hooks;
+	hpa_test_hooks_defer_init(&hooks);
+
+	hpa_shard_opts_t opts = test_hpa_shard_opts_default;
+	opts.deferral_allowed = true;
+	opts.min_purge_interval_ms = 0;
+	ndefer_vec_purge_calls = 0;
+	ndefer_purge_calls = 0;
+	ndefer_hugify_calls = 0;
+	ndefer_dehugify_calls = 0;
+
+	hpa_shard_t *shard = create_test_data(&hooks, &opts);
+	bool         deferred_work_generated = false;
+	nstime_init(&defer_curtime, 0);
+	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+
+	const int nallocs = (int)(8 * HUGEPAGE_PAGES);
+	edata_t **edatas = malloc(nallocs * sizeof(edata_t *));
+	assert_ptr_not_null(edatas, "Unexpected malloc failure");
+	for (int i = 0; i < nallocs; i++) {
+		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+		    false, &deferred_work_generated);
+		expect_ptr_not_null(edatas[i], "Unexpected null edata");
+	}
+	/*
+	 * Deallocate almost 3 hugepages out of 8, leaving the 2nd and 4th PAGE
+	 * in the first 3 hugepages to force 3 dirty contiguous segments each.
+	 */
+	for (int i = 0; i < 3 * (int)HUGEPAGE_PAGES; i++) {
+		int j = i % HUGEPAGE_PAGES;
+		if (j != 1 && j != 3) {
+			hpa_dalloc(
+			    tsdn, shard, edatas[i], &deferred_work_generated);
+		}
+	}
+
+	hpa_shard_do_deferred_work(tsdn, shard);
+
+	if (expect_no_hugify_change) {
+		expect_zu_eq(0, ndefer_hugify_calls, "Hugified too early");
+		expect_zu_eq(0, ndefer_dehugify_calls, "Dehugified too early");
+	}
+	expect_zu_eq(expected_vec_purges, ndefer_vec_purge_calls,
+	    "Unexpected vectorized purge count");
+	expect_zu_eq(expected_vec_purges, ndefer_purge_calls,
+	    "Expect no non-vec purge");
+	ndefer_vec_purge_calls = 0;
+	ndefer_purge_calls = 0;
+	ndefer_hugify_calls = 0;
+	ndefer_dehugify_calls = 0;
+
+	destroy_test_data(shard);
+	free(edatas);
+}
+
+TEST_BEGIN(test_more_regions_purged_from_one_page) {
+	test_skip_if(!hpa_supported() || opt_process_madvise_max_batch != 2
+	    || HUGEPAGE_PAGES <= 4);
+	/*
+	 * We purge from 2 huge pages, each with 3 dirty contiguous segments.
+	 * For opt_process_madvise_max_batch = 2, that is 2 calls for the first
+	 * page and 2 calls for the second, since we do not hold the lock on the
+	 * second page while the batch of size 2 is already filled.
+	 */
+	check_vectorized_purge_batching(
+	    /* expected_vec_purges */ 4, /* expect_no_hugify_change */ true);
+}
+TEST_END
+
+TEST_BEGIN(test_vectorized_purge) {
+	test_skip_if(!hpa_supported() || opt_process_madvise_max_batch != 64
+	    || HUGEPAGE_PAGES <= 4);
+	/*
+	 * We purge from 2 huge pages, each with 3 dirty contiguous segments.
+	 * For opt_process_madvise_max_batch = 64, that is a single call.
+	 */
+	check_vectorized_purge_batching(
+	    /* expected_vec_purges */ 1, /* expect_no_hugify_change */ false);
+}
+TEST_END
+
+TEST_BEGIN(test_purge_more_than_one_batch_pages) {
+	test_skip_if(!hpa_supported()
+	    || (opt_process_madvise_max_batch < HPA_PURGE_BATCH_MAX)
+	    || HUGEPAGE_PAGES <= 4);
+
+	hpa_hooks_t hooks;
+	hpa_test_hooks_defer_init(&hooks);
+
+	hpa_shard_opts_t opts = test_hpa_shard_opts_default;
+	opts.deferral_allowed = true;
+	opts.min_purge_interval_ms = 0;
+	opts.dirty_mult = FXP_INIT_PERCENT(1);
+	ndefer_vec_purge_calls = 0;
+	ndefer_purge_calls = 0;
+	ndefer_hugify_calls = 0;
+	ndefer_dehugify_calls = 0;
+
+	hpa_shard_t *shard = create_test_data(&hooks, &opts);
+	bool         deferred_work_generated = false;
+	nstime_init(&defer_curtime, 0);
+	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+
+	const int nallocs = (int)(HPA_PURGE_BATCH_MAX * 3 * HUGEPAGE_PAGES);
+	edata_t **edatas = malloc(nallocs * sizeof(edata_t *));
+	assert_ptr_not_null(edatas, "Unexpected malloc failure");
+	for (int i = 0; i < nallocs; i++) {
+		edatas[i] = hpa_alloc(tsdn, shard, PAGE, PAGE, false, false,
+		    false, &deferred_work_generated);
+		expect_ptr_not_null(edatas[i], "Unexpected null edata");
+	}
+	for (int i = 0; i < HPA_PURGE_BATCH_MAX * 2 * (int)HUGEPAGE_PAGES;
+	    i++) {
+		hpa_dalloc(tsdn, shard, edatas[i], &deferred_work_generated);
+	}
+
+	hpa_shard_do_deferred_work(tsdn, shard);
+
+	expect_zu_eq(0, ndefer_hugify_calls, "Hugified too early");
+	expect_zu_eq(0, ndefer_dehugify_calls, "Dehugified too early");
+
+	/*
+	 * With page batch size HPA_PURGE_BATCH_MAX, we have
+	 * HPA_PURGE_BATCH_MAX active pageslabs and 2 * HPA_PURGE_BATCH_MAX
+	 * dirty ones; reaching 1% max dirty requires two batches.
+	 */
+	expect_zu_eq(2, ndefer_vec_purge_calls, "Expect purge");
+	expect_zu_eq(2, ndefer_purge_calls, "Expect no non-vec purge");
+	ndefer_vec_purge_calls = 0;
+	ndefer_purge_calls = 0;
+
+	destroy_test_data(shard);
+	free(edatas);
+}
+TEST_END
+
+static bool
+hpa_vec_purge_supported(void) {
+	return hpa_supported() && PROCESS_MADVISE_MAX_BATCH_LIMIT >= 2;
+}
+
+static bool
+hpa_vec_purge_large_supported(void) {
+	return hpa_supported() && PROCESS_MADVISE_MAX_BATCH_LIMIT >= 64;
+}
+
+static test_status_t
+run_hpa_default(void) {
+	return test_no_reentrancy(test_alloc_max, test_stress,
+	    test_sec_trim_disabled, test_sec_trim_before_purge, test_defer_time,
+	    test_purge_no_infinite_loop, test_no_min_purge_interval,
+	    test_min_purge_interval, test_timer_scale_hugify_delay,
+	    test_timer_scale_min_purge_interval, test_purge,
+	    test_vectorized_opt_eq_zero, test_starts_huge,
+	    test_start_huge_purge_empty_only, test_assume_huge_purge_fully,
+	    test_eager_with_purge_threshold, test_nonhuge_purge_threshold,
+	    test_nonhuge_purge_hugify, test_purge_without_deferral,
+	    test_deferred_until_time, test_eager_no_hugify_on_threshold,
+	    test_hpa_hugify_style_none_huge_no_syscall, test_expand_shrink,
+	    test_expand_shrink_edges, test_expand_blocked_by_sec,
+	    test_emap_oom_on_grow, test_hpa_sec);
+}
+
+static test_status_t
+run_hpa_thp_always(void) {
+	return test_no_reentrancy(
+	    test_hpa_hugify_style_none_huge_no_syscall_thp_always);
+}
+
+static test_status_t
+run_hpa_enforce_hugify(void) {
+	return test_no_reentrancy(test_experimental_hpa_enforce_hugify);
+}
+
+static test_status_t
+run_hpa_vec_small(void) {
+	return test_no_reentrancy(test_vectorized_failure_fallback,
+	    test_more_regions_purged_from_one_page);
+}
+
+static test_status_t
+run_hpa_vec_large(void) {
+	return test_no_reentrancy(
+	    test_vectorized_purge, test_purge_more_than_one_batch_pages);
+}
+
+static const test_config_t hpa_configs[] = {
+	{
+		"default",
+		"process_madvise_max_batch:0,"
+		"experimental_hpa_start_huge_if_thp_always:false",
+		hpa_supported,
+		run_hpa_default,
+	},
+	{
+		"thp_always",
+		"process_madvise_max_batch:0,"
+		"experimental_hpa_start_huge_if_thp_always:true",
+		hpa_supported,
+		run_hpa_thp_always,
+	},
+	{
+		"enforce_hugify",
+		"process_madvise_max_batch:0,"
+		"experimental_hpa_start_huge_if_thp_always:false,"
+		"experimental_hpa_enforce_hugify:true",
+		hpa_supported,
+		run_hpa_enforce_hugify,
+	},
+	{
+		"vec_small",
+		"process_madvise_max_batch:2,"
+		"experimental_hpa_start_huge_if_thp_always:false",
+		hpa_vec_purge_supported,
+		run_hpa_vec_small,
+	},
+	{
+		"vec_large",
+		"process_madvise_max_batch:64",
+		hpa_vec_purge_large_supported,
+		run_hpa_vec_large,
+	},
+};
+
 int
 main(void) {
 	/*
@@ -2027,19 +2405,6 @@ main(void) {
 	(void)mem_tree_iter;
 	(void)mem_tree_reverse_iter;
 	(void)mem_tree_destroy;
-	return test_no_reentrancy(test_alloc_max, test_stress,
-	    test_sec_trim_disabled, test_sec_trim_before_purge,
-	    test_defer_time,
-	    test_purge_no_infinite_loop, test_no_min_purge_interval,
-	    test_min_purge_interval, test_timer_scale_hugify_delay,
-	    test_timer_scale_min_purge_interval, test_purge, test_vectorized_opt_eq_zero,
-	    test_starts_huge, test_start_huge_purge_empty_only,
-	    test_assume_huge_purge_fully, test_eager_with_purge_threshold,
-	    test_nonhuge_purge_threshold, test_nonhuge_purge_hugify,
-	    test_purge_without_deferral, test_deferred_until_time,
-	    test_eager_no_hugify_on_threshold,
-	    test_hpa_hugify_style_none_huge_no_syscall,
-	    test_experimental_hpa_enforce_hugify, test_expand_shrink,
-	    test_expand_shrink_edges, test_expand_blocked_by_sec,
-	    test_emap_oom_on_grow);
+	return test_configs(
+	    hpa_configs, sizeof(hpa_configs) / sizeof(hpa_configs[0]));
 }
