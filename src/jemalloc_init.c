@@ -545,6 +545,11 @@ malloc_init_hard(void) {
 		 */
 		bool use_hpa_shard_sets = hpa_shard_sets_config_enabled(
 		    &opt_hpa_shard_sets_nshards);
+		if (use_hpa_shard_sets) {
+			hpa_shard_sets_config_resolve(
+			    &opt_hpa_shard_sets_nshards, opt_narenas,
+			    opt_hpa_opts.slab_max_alloc);
+		}
 		if (use_hpa_shard_sets
 		    && hpa_shard_sets_config_validate(
 		        &opt_hpa_shard_sets_nshards,

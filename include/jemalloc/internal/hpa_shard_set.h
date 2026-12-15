@@ -44,13 +44,40 @@ extern const size_t hpa_shard_set_band_max[HPA_SHARD_SET_NBANDS];
  */
 #define HPA_MAX_SHARDS_PER_SET MALLOCX_ARENA_LIMIT
 
+typedef struct hpa_shard_set_resize_s hpa_shard_set_resize_t;
+struct hpa_shard_set_resize_s {
+	/*
+	 * Whether active_nshards resizes dynamically in [1, nshards] during
+	 * background deferred work based on worker lock contention.
+	 */
+	bool enabled;
+	/*
+	 * Dynamic routing state, written only under init_mtx and read lock-free
+	 * by hpa_shard_set_slot_pick().  route[] is always a permutation of
+	 * [0, nshards): [0, active_nshards) receive new allocations while
+	 * [active_nshards, nshards) soft-drain.  Writers update route[] before
+	 * publishing active_nshards with ATOMIC_RELEASE; readers load
+	 * active_nshards with ATOMIC_ACQUIRE before indexing route[].
+	 */
+	atomic_u_t  active_nshards;
+	atomic_u_t *route;
+	/* Resize controller state, serialized by init_mtx. */
+	nstime_t last_check;
+	unsigned grow_streak;
+	unsigned shrink_streak;
+	unsigned shrink_required_streak;
+	unsigned ticks_since_shrink;
+};
+
 typedef struct hpa_shard_set_s hpa_shard_set_t;
 typedef struct hpa_shard_sets_s hpa_shard_sets_t;
 struct hpa_shard_set_s {
 	/* Inclusive allocation-size upper bound. */
 	size_t size_max;
-	/* Number of shards. */
+	/* Maximum number of shard slots in this set. */
 	unsigned nshards;
+	/* Dynamic contention-driven routing and resize state. */
+	hpa_shard_set_resize_t resize;
 	/*
 	 * nshards shard pointers, allocated from the base at boot.  Each starts
 	 * NULL; its shard is created when it is first picked.
@@ -62,7 +89,7 @@ struct hpa_shard_set_s {
 	hpa_shard_opts_t opts;
 	sec_opts_t sec_opts;
 
-	/* Serializes the creation of shards. */
+	/* Serializes shard creation and dynamic resizing. */
 	malloc_mutex_t init_mtx;
 };
 
@@ -70,6 +97,7 @@ struct hpa_shard_set_s {
 typedef enum {
 	hpa_shard_sets_mode_disabled = 0,
 	hpa_shard_sets_mode_fixed,
+	hpa_shard_sets_mode_auto,
 } hpa_shard_sets_mode_t;
 
 /* Configuration used to construct the shard sets. */
@@ -118,6 +146,8 @@ struct hpa_shard_sets_s {
  */
 extern hpa_shard_sets_t hpa_shard_sets_global;
 
+void hpa_shard_sets_config_resolve(hpa_shard_sets_config_t *config,
+    unsigned narenas, size_t slab_max_alloc);
 bool hpa_shard_sets_config_validate(
     const hpa_shard_sets_config_t *config, size_t slab_max_alloc);
 
@@ -153,11 +183,32 @@ hpa_shard_set_t *hpa_shard_sets_lookup(hpa_shard_sets_t *sets, size_t usize);
 hpa_shard_t *hpa_shard_choose_hard(
     tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity);
 
+JEMALLOC_ALWAYS_INLINE unsigned
+hpa_shard_set_active_nshards(const hpa_shard_set_t *shard_set) {
+	if (shard_set->resize.enabled) {
+		return atomic_load_u(
+		    &shard_set->resize.active_nshards, ATOMIC_ACQUIRE);
+	}
+	return shard_set->nshards;
+}
+
+JEMALLOC_ALWAYS_INLINE unsigned
+hpa_shard_set_slot_pick(const hpa_shard_set_t *shard_set, unsigned affinity) {
+	if (shard_set->resize.enabled) {
+		unsigned active = atomic_load_u(
+		    &shard_set->resize.active_nshards, ATOMIC_ACQUIRE);
+		return atomic_load_u(
+		    &shard_set->resize.route[affinity % active],
+		    ATOMIC_RELAXED);
+	}
+	return affinity % shard_set->nshards;
+}
+
 JEMALLOC_ALWAYS_INLINE hpa_shard_t *
 hpa_shard_choose(tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity) {
 	assert(shard_set->nshards > 0);
 
-	unsigned     idx = affinity % shard_set->nshards;
+	unsigned     idx = hpa_shard_set_slot_pick(shard_set, affinity);
 	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
 	    &shard_set->shards[idx], ATOMIC_ACQUIRE);
 	if (shard != NULL) {
