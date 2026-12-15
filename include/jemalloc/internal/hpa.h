@@ -173,6 +173,10 @@ struct hpa_shard_s {
 	 */
 	nstime_t last_purge;
 
+	/* Worker-thread lock contention counters, updated under mtx. */
+	uint64_t nlock_ops;
+	uint64_t nlock_contended;
+
 	/*
 	 * Last time when we attempted work (purging or hugifying). If deferral
 	 * of the work is allowed (we have background thread), this is the time
@@ -209,6 +213,9 @@ uint64_t hpa_time_until_deferred_work(tsdn_t *tsdn, hpa_shard_t *shard);
 void hpa_shard_stats_accum(hpa_shard_stats_t *dst, hpa_shard_stats_t *src);
 void hpa_shard_stats_merge(
     tsdn_t *tsdn, hpa_shard_t *shard, hpa_shard_stats_t *dst);
+void hpa_shard_contention_take(tsdn_t *tsdn, hpa_shard_t *shard,
+    uint64_t *nops_out, uint64_t *ncontended_out, size_t *nactive_out);
+bool hpa_shard_has_contention(tsdn_t *tsdn, hpa_shard_t *shard);
 
 /*
  * Notify the shard that we won't use it for allocations much longer.  Due to
