@@ -285,6 +285,21 @@ te_update_dalloc_events(tsd_t *tsd, te_base_cb_t **to_trigger,
 	return nto_trigger;
 }
 
+static unsigned
+te_handler_ev_find(bool is_alloc, const te_base_cb_t *handler) {
+	te_base_cb_t **handlers = is_alloc ? te_alloc_handlers
+	                                   : te_dalloc_handlers;
+	unsigned count = is_alloc ? (unsigned)te_alloc_count
+	                          : (unsigned)te_dalloc_count;
+	for (unsigned ev = 0; ev < count; ev++) {
+		if (handlers[ev] == handler) {
+			return ev;
+		}
+	}
+	not_reached();
+	return 0;
+}
+
 void
 te_event_trigger(tsd_t *tsd, te_ctx_t *ctx) {
 	/* usize has already been added to thread_allocated. */
@@ -294,6 +309,7 @@ te_event_trigger(tsd_t *tsd, te_ctx_t *ctx) {
 
 	te_ctx_last_event_set(ctx, bytes_after);
 
+	bool is_alloc = ctx->is_alloc;
 	bool allow_event_trigger = tsd_nominal(tsd)
 	    && tsd_reentrancy_level_get(tsd) == 0;
 	uint64_t wait = TE_MAX_START_WAIT;
@@ -301,7 +317,7 @@ te_event_trigger(tsd_t *tsd, te_ctx_t *ctx) {
 	assert((unsigned)te_alloc_count >= (unsigned)te_dalloc_count);
 	te_base_cb_t *to_trigger[te_alloc_count];
 	size_t        nto_trigger;
-	if (ctx->is_alloc) {
+	if (is_alloc) {
 		nto_trigger = te_update_alloc_events(
 		    tsd, to_trigger, accumbytes, allow_event_trigger, &wait);
 	} else {
@@ -315,7 +331,13 @@ te_event_trigger(tsd_t *tsd, te_ctx_t *ctx) {
 
 	for (size_t i = 0; i < nto_trigger; i++) {
 		assert(allow_event_trigger);
-		to_trigger[i]->event_handler(tsd);
+		uint64_t next_wait = to_trigger[i]->event_handler(
+		    tsd, is_alloc);
+		if (unlikely(next_wait != 0U)) {
+			unsigned ev = te_handler_ev_find(
+			    is_alloc, to_trigger[i]);
+			te_event_wait_set(tsd, is_alloc, ev, next_wait);
+		}
 	}
 
 	te_assert_invariants(tsd);

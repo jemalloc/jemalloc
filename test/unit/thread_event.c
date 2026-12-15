@@ -177,8 +177,70 @@ TEST_BEGIN(test_te_event_wait_set) {
 }
 TEST_END
 
+static uint64_t mock_handler_ret_wait;
+static unsigned mock_handler_calls;
+static bool     mock_handler_last_is_alloc;
+
+static uint64_t
+mock_gc_event_handler(tsd_t *tsd, bool is_alloc) {
+	(void)tsd;
+	mock_handler_calls++;
+	mock_handler_last_is_alloc = is_alloc;
+	return mock_handler_ret_wait;
+}
+
+TEST_BEGIN(test_event_handler_return_wait) {
+	uint64_t min_wait = opt_tcache_gc_incr_bytes;
+	test_skip_if(min_wait < 4096 || min_wait > TE_MAX_INTERVAL / 4);
+	tsd_t *tsd = tsd_fetch();
+	uint64_t (*orig_handler)(tsd_t *, bool) =
+	    tcache_gc_te_handler.event_handler;
+	tcache_gc_te_handler.event_handler = &mock_gc_event_handler;
+
+	/* Returning 0 keeps the scheduled default wait (dalloc side). */
+	tsd_te_init(tsd);
+	mock_handler_calls = 0;
+	mock_handler_last_is_alloc = true;
+	mock_handler_ret_wait = 0;
+	thread_dalloc_event(tsd, (size_t)min_wait);
+	expect_u_eq(mock_handler_calls, 1, "Handler should run on dalloc");
+	expect_false(mock_handler_last_is_alloc, "Expected is_alloc == false");
+	expect_u64_eq(
+	    tsd_te_datap_get_unsafe(tsd)->dalloc_wait[te_dalloc_tcache_gc],
+	    min_wait, "Returning 0 should keep default wait");
+
+	/* Returning a shorter wait reschedules both waits[ev] and next_event. */
+	te_ctx_t dctx;
+	te_ctx_get(tsd, &dctx, false);
+	mock_handler_ret_wait = min_wait / 2;
+	thread_dalloc_event(tsd, (size_t)min_wait);
+	expect_u_eq(mock_handler_calls, 2, "Handler should run again");
+	expect_u64_eq(
+	    tsd_te_datap_get_unsafe(tsd)->dalloc_wait[te_dalloc_tcache_gc],
+	    min_wait / 2, "Returned wait should update dalloc_wait");
+	expect_u64_eq(te_ctx_next_event_get(&dctx),
+	    te_ctx_current_bytes_get(&dctx) + min_wait / 2,
+	    "Returned shorter wait should pull next_event in");
+
+	/* Returning a longer wait on alloc passes is_alloc == true and updates wait. */
+	tsd_te_init(tsd);
+	mock_handler_calls = 0;
+	mock_handler_last_is_alloc = false;
+	mock_handler_ret_wait = min_wait * 4;
+	thread_alloc_event(tsd, (size_t)min_wait);
+	expect_u_eq(mock_handler_calls, 1, "Handler should run on alloc");
+	expect_true(mock_handler_last_is_alloc, "Expected is_alloc == true");
+	expect_u64_eq(
+	    tsd_te_datap_get_unsafe(tsd)->alloc_wait[te_alloc_tcache_gc],
+	    min_wait * 4, "Returned wait should update alloc_wait");
+
+	tcache_gc_te_handler.event_handler = orig_handler;
+	tsd_te_init(tsd);
+}
+TEST_END
+
 int
 main(void) {
-	return test(test_te_event_wait_set, test_next_event_fast,
-	    test_next_event_fast_unsized_free);
+	return test(test_event_handler_return_wait, test_te_event_wait_set,
+	    test_next_event_fast, test_next_event_fast_unsized_free);
 }
