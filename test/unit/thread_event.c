@@ -15,10 +15,6 @@ TEST_BEGIN(test_next_event_fast) {
 	te_ctx_t ctx;
 	te_ctx_get(tsd, &ctx, true);
 
-	te_ctx_last_event_set(&ctx, 0);
-	te_ctx_current_bytes_set(&ctx, TE_NEXT_EVENT_FAST_MAX - 8U);
-	te_ctx_next_event_set(tsd, &ctx, TE_NEXT_EVENT_FAST_MAX);
-
 	if (!is_registered) {
 		is_registered = 0
 		    == te_register_user_handler(tsd_tsdn(tsd), &tobj);
@@ -26,9 +22,15 @@ TEST_BEGIN(test_next_event_fast) {
 	assert_true(is_registered || !config_stats, "Register user handler");
 	nuser_hook_calls = 0;
 
+	te_ctx_last_event_set(&ctx, 0);
+	te_ctx_current_bytes_set(&ctx, TE_NEXT_EVENT_FAST_MAX - 8U);
+	te_ctx_next_event_set(tsd, &ctx, TE_NEXT_EVENT_FAST_MAX);
+
 	uint64_t *waits = tsd_te_datap_get_unsafe(tsd)->alloc_wait;
 	for (size_t i = 0; i < te_alloc_count; i++) {
-		waits[i] = TE_NEXT_EVENT_FAST_MAX;
+		if (waits[i] > 0U) {
+			waits[i] = TE_NEXT_EVENT_FAST_MAX;
+		}
 	}
 
 	/* Test next_event_fast rolling back to 0. */
@@ -57,7 +59,9 @@ dalloc_event_due_at_cap(tsd_t *tsd, te_ctx_t *ctx) {
 	te_ctx_next_event_set(tsd, ctx, TE_NEXT_EVENT_FAST_MAX);
 	uint64_t *waits = tsd_te_datap_get_unsafe(tsd)->dalloc_wait;
 	for (size_t i = 0; i < te_dalloc_count; i++) {
-		waits[i] = TE_NEXT_EVENT_FAST_MAX;
+		if (waits[i] > 0U) {
+			waits[i] = TE_NEXT_EVENT_FAST_MAX;
+		}
 	}
 }
 
@@ -90,7 +94,91 @@ TEST_BEGIN(test_next_event_fast_unsized_free) {
 }
 TEST_END
 
+static void
+wait_set_test_cb(bool is_alloc, uint64_t tallocated, uint64_t tdallocated) {
+	(void)is_alloc;
+	(void)tallocated;
+	(void)tdallocated;
+}
+
+static user_hook_object_t mid_interval_uobj = {
+    .callback = &wait_set_test_cb,
+    .interval = 64000,
+    .is_alloc_only = false,
+};
+
+static user_hook_object_t short_interval_uobj = {
+    .callback = &wait_set_test_cb,
+    .interval = 4096,
+    .is_alloc_only = false,
+};
+
+TEST_BEGIN(test_te_event_wait_set) {
+	test_skip_if(opt_tcache_gc_incr_bytes < 8192);
+	tsd_t   *tsd = tsd_fetch();
+	te_ctx_t ctx;
+	te_ctx_get(tsd, &ctx, false);
+
+	/* Reset dalloc events to a clean state and advance current past last. */
+	tsd_te_init(tsd);
+	uint64_t base = te_ctx_current_bytes_get(&ctx);
+	uint64_t step = 2048;
+	thread_dalloc_event(tsd, (size_t)step);
+	assert_u64_eq(te_ctx_last_event_get(&ctx), base,
+	    "Small advance should not trigger");
+
+	/* Shorten wait relative to current without moving last_event. */
+	te_event_wait_set(tsd, false, te_dalloc_tcache_gc, 1024);
+	expect_u64_eq(te_ctx_last_event_get(&ctx), base,
+	    "te_event_wait_set must not shift last_event");
+	expect_u64_eq(
+	    tsd_te_datap_get_unsafe(tsd)->dalloc_wait[te_dalloc_tcache_gc],
+	    step + 1024, "Wait should be stored relative to last_event");
+	expect_u64_eq(te_ctx_next_event_get(&ctx), base + step + 1024,
+	    "next_event should match shortened wait");
+
+	/* Saturate at TE_MAX_START_WAIT without wrapping when elapsed > 0. */
+	te_event_wait_set(tsd, false, te_dalloc_tcache_gc, TE_MAX_START_WAIT);
+	expect_u64_eq(
+	    tsd_te_datap_get_unsafe(tsd)->dalloc_wait[te_dalloc_tcache_gc],
+	    TE_MAX_START_WAIT, "Wait must saturate instead of wrapping");
+
+	/*
+	 * Bug 1 regression: registering a user hook with
+	 * cur_wait < interval < orig_wait must store the wait relative to
+	 * last_event so te_assert_invariants() holds.
+	 */
+	tsd_te_init(tsd);
+	thread_dalloc_event(tsd, (size_t)step);
+	expect_d_eq(
+	    te_register_user_handler(tsd_tsdn(tsd), &mid_interval_uobj), 0,
+	    "Registering mid-interval user hook should succeed");
+	te_assert_invariants(tsd);
+
+	/*
+	 * Bug 2 regression: registering a user hook with interval < cur_wait
+	 * must not shift last_event and extend other active events' waits.
+	 */
+	tsd_te_init(tsd);
+	uint64_t gc_orig_wait = tsd_te_datap_get_unsafe(tsd)
+	                            ->dalloc_wait[te_dalloc_tcache_gc];
+	thread_dalloc_event(tsd, (size_t)step);
+	expect_d_eq(
+	    te_register_user_handler(tsd_tsdn(tsd), &short_interval_uobj), 0,
+	    "Registering short-interval user hook should succeed");
+	uint64_t gc_rem_wait = tsd_te_datap_get_unsafe(tsd)
+	                           ->dalloc_wait[te_dalloc_tcache_gc]
+	    - (te_ctx_current_bytes_get(&ctx) - te_ctx_last_event_get(&ctx));
+	expect_u64_eq(gc_rem_wait, gc_orig_wait - step,
+	    "Short user hook must not extend other events' remaining wait");
+	te_assert_invariants(tsd);
+
+	tsd_te_init(tsd);
+}
+TEST_END
+
 int
 main(void) {
-	return test(test_next_event_fast, test_next_event_fast_unsized_free);
+	return test(test_te_event_wait_set, test_next_event_fast,
+	    test_next_event_fast_unsized_free);
 }

@@ -160,54 +160,17 @@ te_base_cb_t *te_dalloc_handlers[te_dalloc_count] = {&tcache_gc_te_handler,
     &user_dalloc_handler0, &user_dalloc_handler1, &user_dalloc_handler2,
     &user_dalloc_handler3};
 
-static inline bool
-te_update_tsd(tsd_t *tsd, uint64_t new_wait, size_t ue_idx, bool is_alloc) {
-	bool     needs_recompute = false;
-	te_ctx_t ctx;
-	uint64_t next, current, cur_wait;
-
-	if (is_alloc) {
-		tsd_te_datap_get_unsafe(tsd)
-		    ->alloc_wait[te_alloc_user0 + ue_idx] = new_wait;
-	} else {
-		tsd_te_datap_get_unsafe(tsd)
-		    ->dalloc_wait[te_dalloc_user0 + ue_idx] = new_wait;
-	}
-	te_ctx_get(tsd, &ctx, is_alloc);
-
-	next = te_ctx_next_event_get(&ctx);
-	current = te_ctx_current_bytes_get(&ctx);
-	cur_wait = next - current;
-
-	if (new_wait < cur_wait) {
-		/*
-		 * Set last event to current (same as when te inits).  This
-		 * will make sure that all the invariants are correct, before
-		 * we adjust next_event and next_event fast.
-		 */
-		te_ctx_last_event_set(&ctx, te_ctx_current_bytes_get(&ctx));
-		te_adjust_thresholds_helper(tsd, &ctx, new_wait);
-		needs_recompute = true;
-	}
-	return needs_recompute;
-}
-
 static inline void
 te_recalculate_current_thread_data(tsdn_t *tsdn, int ue_idx, bool alloc_only) {
-	bool recompute = false;
 	/* we do not need lock to recalculate the events on the current thread */
 	assert(ue_idx < TE_MAX_USER_EVENTS);
 	tsd_t *tsd = tsdn_null(tsdn) ? tsd_fetch() : tsdn_tsd(tsdn);
 	if (tsd) {
 		uint64_t new_wait = new_event_wait(ue_idx);
-		recompute = te_update_tsd(tsd, new_wait, ue_idx, true);
+		te_event_wait_set(tsd, true, te_alloc_user0 + ue_idx, new_wait);
 		if (!alloc_only) {
-			recompute = te_update_tsd(tsd, new_wait, ue_idx, false)
-			    || recompute;
-		}
-
-		if (recompute) {
-			te_recompute_fast_threshold(tsd);
+			te_event_wait_set(
+			    tsd, false, te_dalloc_user0 + ue_idx, new_wait);
 		}
 	}
 }
