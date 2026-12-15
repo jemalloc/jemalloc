@@ -473,6 +473,7 @@ shared_dirty_sets_boot(tsdn_t *tsdn, real_sets_t **rs_out,
 
 	hpa_shard_sets_config_t config;
 	memset(&config, 0, sizeof(config));
+	config.mode = hpa_shard_sets_mode_fixed;
 	config.nshards[0] = 1;
 	config.nshards[1] = 1;
 

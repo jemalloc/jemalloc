@@ -1968,16 +1968,22 @@ stats_hpa_shard_set_print(emitter_t *emitter, unsigned i, size_t size_min,
 	stats_hpa_src_set(&src, i);
 	size_t   size_max;
 	unsigned nshards;
+	unsigned active_nshards;
 	CTL_LEAF(src.mib, src.miblen, "size_max", &size_max, size_t);
 	CTL_LEAF(src.mib, src.miblen, "nshards", &nshards, unsigned);
+	CTL_LEAF(
+	    src.mib, src.miblen, "active_nshards", &active_nshards, unsigned);
 
 	emitter_json_object_begin(emitter);
 	emitter_json_kv(emitter, "ind", emitter_type_unsigned, &i);
 	emitter_json_kv(emitter, "size_max", emitter_type_size, &size_max);
 	emitter_json_kv(emitter, "nshards", emitter_type_unsigned, &nshards);
+	emitter_json_kv(
+	    emitter, "active_nshards", emitter_type_unsigned, &active_nshards);
 	emitter_table_printf(emitter,
-	    "hpa_shard_sets[%u]: sizes (%zu,%zu], nshards: %u\n", i, size_min,
-	    size_max, nshards);
+	    "hpa_shard_sets[%u]: sizes (%zu,%zu], nshards: %u, "
+	    "active_nshards: %u\n",
+	    i, size_min, size_max, nshards, active_nshards);
 
 	stats_arena_hpa_shard_print(emitter, &src, uptime);
 	if (mutex) {
