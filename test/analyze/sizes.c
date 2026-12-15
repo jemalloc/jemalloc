@@ -26,8 +26,7 @@ do_print(const char *name, size_t sz_bytes) {
 	}
 }
 
-int
-main(void) {
+TEST_BEGIN(test_sizes) {
 #define P(type) do_print(#type, sizeof(type))
 	P(arena_t);
 	P(arena_stats_t);
@@ -47,4 +46,10 @@ main(void) {
 	P(tcache_slow_t);
 	P(tsd_t);
 #undef P
+}
+TEST_END
+
+int
+main(void) {
+	return test_no_malloc_init(test_sizes);
 }

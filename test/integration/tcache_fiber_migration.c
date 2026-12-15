@@ -15,6 +15,8 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <ucontext.h>
 
 #define JEMALLOC_MANGLE
@@ -116,6 +118,12 @@ worker_thread(void *arg) {
 
 int
 main(void) {
+	const char *list_configs = getenv("JEMALLOC_TEST_LIST_CONFIGS");
+	if (list_configs != NULL && list_configs[0] != '\0'
+	    && strcmp(list_configs, "0") != 0) {
+		return 0;
+	}
+
 	void *stacks[num_fibers];
 	pthread_t threads[num_workers];
 	unsigned i;
