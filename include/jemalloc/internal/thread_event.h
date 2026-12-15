@@ -161,7 +161,11 @@ te_ctx_next_event_get(te_ctx_t *ctx) {
 JEMALLOC_ALWAYS_INLINE void
 te_ctx_next_event_set(tsd_t *tsd, te_ctx_t *ctx, uint64_t v) {
 	*ctx->next_event = v;
-	te_recompute_fast_threshold(tsd);
+	uint64_t next_event_fast = (tsd_fast(tsd)
+	                               && v <= TE_NEXT_EVENT_FAST_MAX)
+	    ? v
+	    : 0U;
+	te_ctx_next_event_fast_set(ctx, next_event_fast);
 }
 
 /*
