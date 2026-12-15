@@ -31,21 +31,20 @@ te_ctx_has_active_events(te_ctx_t *ctx) {
 
 static uint64_t
 te_next_event_compute(tsd_t *tsd, bool is_alloc) {
-	te_base_cb_t **handlers = is_alloc ? te_alloc_handlers
-	                                   : te_dalloc_handlers;
 	uint64_t *waits = is_alloc ? tsd_te_datap_get_unsafe(tsd)->alloc_wait
 	                           : tsd_te_datap_get_unsafe(tsd)->dalloc_wait;
 	int       count = is_alloc ? (int)te_alloc_count : (int)te_dalloc_count;
-
-	uint64_t wait = TE_MAX_START_WAIT;
+	uint64_t  wait = TE_MAX_START_WAIT;
 
 	for (int i = 0; i < count; i++) {
-		if (te_enabled_yes == handlers[i]->enabled()) {
-			uint64_t ev_wait = waits[i];
-			assert(ev_wait <= TE_MAX_START_WAIT);
-			if (ev_wait > 0U && ev_wait < wait) {
-				wait = ev_wait;
-			}
+		uint64_t ev_wait = waits[i];
+		assert(ev_wait <= TE_MAX_START_WAIT);
+		assert(ev_wait == 0U
+		    || (is_alloc ? te_alloc_handlers[i] : te_dalloc_handlers[i])
+		               ->enabled()
+		        == te_enabled_yes);
+		if (ev_wait > 0U && ev_wait < wait) {
+			wait = ev_wait;
 		}
 	}
 	return wait;
@@ -140,10 +139,6 @@ te_adjust_thresholds_impl(tsd_t *tsd, te_ctx_t *ctx, uint64_t wait) {
 	uint64_t next_event = te_ctx_last_event_get(ctx)
 	    + (wait <= TE_MAX_INTERVAL ? wait : TE_MAX_INTERVAL);
 	te_ctx_next_event_set(tsd, ctx, next_event);
-}
-void
-te_adjust_thresholds_helper(tsd_t *tsd, te_ctx_t *ctx, uint64_t wait) {
-	te_adjust_thresholds_impl(tsd, ctx, wait);
 }
 
 static void
@@ -315,7 +310,7 @@ te_event_trigger(tsd_t *tsd, te_ctx_t *ctx) {
 	}
 
 	assert(wait <= TE_MAX_START_WAIT);
-	te_adjust_thresholds_helper(tsd, ctx, wait);
+	te_adjust_thresholds_impl(tsd, ctx, wait);
 	te_assert_invariants(tsd);
 
 	for (size_t i = 0; i < nto_trigger; i++) {
@@ -345,6 +340,35 @@ te_init(tsd_t *tsd, bool is_alloc) {
 	te_init_waits(tsd, &wait, is_alloc);
 
 	te_adjust_thresholds_impl(tsd, &ctx, wait);
+}
+
+/*
+ * Schedule event ev of one direction to fire after wait more bytes from the
+ * current byte count.  Waits are stored relative to last_event; saturate at
+ * TE_MAX_START_WAIT so addition never wraps.
+ */
+void
+te_event_wait_set(tsd_t *tsd, bool is_alloc, unsigned ev, uint64_t wait) {
+	assert(ev < (is_alloc ? (unsigned)te_alloc_count
+	                      : (unsigned)te_dalloc_count));
+	assert(te_enabled_yes
+	    == (is_alloc ? te_alloc_handlers[ev] : te_dalloc_handlers[ev])
+	           ->enabled());
+	assert(wait > 0 && wait <= TE_MAX_START_WAIT);
+
+	te_ctx_t ctx;
+	te_ctx_get(tsd, &ctx, is_alloc);
+	uint64_t *waits = is_alloc ? tsd_te_datap_get_unsafe(tsd)->alloc_wait
+	                           : tsd_te_datap_get_unsafe(tsd)->dalloc_wait;
+	uint64_t  last = te_ctx_last_event_get(&ctx);
+	/* The subtraction is intentionally susceptible to underflow. */
+	uint64_t elapsed = te_ctx_current_bytes_get(&ctx) - last;
+	waits[ev] = wait <= TE_MAX_START_WAIT - elapsed ? elapsed + wait
+	                                                : TE_MAX_START_WAIT;
+	uint64_t next = te_next_event_compute(tsd, is_alloc);
+	te_ctx_next_event_set(tsd, &ctx,
+	    last + (next <= TE_MAX_INTERVAL ? next : TE_MAX_INTERVAL));
+	te_assert_invariants(tsd);
 }
 
 void
