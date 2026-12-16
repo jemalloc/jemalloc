@@ -439,17 +439,20 @@ C_TESTLIB_OBJS := $(C_TESTLIB_UNIT_OBJS) $(C_TESTLIB_INTEGRATION_OBJS) \
 TESTS_UNIT_OBJS := $(TESTS_UNIT:$(srcroot)%.c=$(objroot)%.$(O))
 TESTS_INTEGRATION_OBJS := $(TESTS_INTEGRATION:$(srcroot)%.c=$(objroot)%.$(O))
 TESTS_INTEGRATION_CPP_OBJS := $(TESTS_INTEGRATION_CPP:$(srcroot)%.cpp=$(objroot)%.$(O))
-TESTS_ANALYZE_OBJS := $(TESTS_ANALYZE:$(srcroot)%.c=$(objroot)%.$(O))
+PA_MICROBENCH_OBJS := $(addprefix $(objroot)test/stress/pa/, \
+	pa_microbench.$(O) pa_config.$(O) pa_trace.$(O) pa_stats.$(O))
+TESTS_ANALYZE_OBJS := $(TESTS_ANALYZE:$(srcroot)%.c=$(objroot)%.$(O)) $(PA_MICROBENCH_OBJS)
 TESTS_STRESS_OBJS := $(TESTS_STRESS:$(srcroot)%.c=$(objroot)%.$(O))
 TESTS_STRESS_CPP_OBJS := $(TESTS_STRESS_CPP:$(srcroot)%.cpp=$(objroot)%.$(O))
 TESTS_OBJS := $(TESTS_UNIT_OBJS) $(TESTS_INTEGRATION_OBJS) $(TESTS_ANALYZE_OBJS) \
 	$(TESTS_STRESS_OBJS)
-TESTS_CPP_OBJS := $(TESTS_INTEGRATION_CPP_OBJS) $(TESTS_STRESS_CPP_OBJS)
+TESTS_CPP_OBJS := $(TESTS_INTEGRATION_CPP_OBJS) $(TESTS_STRESS_CPP_OBJS) \
+	$(objroot)test/stress/pa/pa_data_preprocessor.$(O)
 
 .PHONY: all dist build_doc_html build_doc_man build_doc
 .PHONY: install_bin install_include install_lib
 .PHONY: install_doc_html install_doc_man install_doc install
-.PHONY: tests check clean distclean relclean
+.PHONY: tests tests_pa check clean distclean relclean
 
 .SECONDARY : $(PRIVATE_NAMESPACE_GEN_HDRS) $(TESTS_OBJS) $(TESTS_CPP_OBJS)
 
@@ -555,6 +558,7 @@ HEADER_DIRS = $(srcroot)include/jemalloc/internal \
 HEADERS = $(filter-out $(PRIVATE_NAMESPACE_HDRS),$(wildcard $(foreach dir,$(HEADER_DIRS),$(dir)/*.h)))
 $(C_SYM_OBJS) $(C_OBJS) $(CPP_OBJS) $(C_PIC_OBJS) $(CPP_PIC_OBJS) $(C_JET_SYM_OBJS) $(C_JET_OBJS) $(C_TESTLIB_OBJS) $(TESTS_OBJS) $(TESTS_CPP_OBJS): $(HEADERS)
 $(TESTS_OBJS) $(TESTS_CPP_OBJS): $(objroot)test/include/test/jemalloc_test.h
+$(PA_MICROBENCH_OBJS): $(wildcard $(srcroot)test/stress/pa/*.h)
 endif
 
 $(C_OBJS) $(CPP_OBJS) $(C_PIC_OBJS) $(CPP_PIC_OBJS) $(C_TESTLIB_INTEGRATION_OBJS) $(C_UTIL_INTEGRATION_OBJS) $(TESTS_INTEGRATION_OBJS) $(TESTS_INTEGRATION_CPP_OBJS): $(objroot)include/jemalloc/internal/private_namespace.h
@@ -650,23 +654,9 @@ $(objroot)test/stress/pa/pa_data_preprocessor$(EXE): $(objroot)test/stress/pa/pa
 	@mkdir -p $(@D)
 	$(CXX) $(LDTARGET) $(filter %.$(O),$^) $(LDFLAGS) $(filter-out -lm,$(CXX_LIBS)) $(LM) $(EXTRA_LDFLAGS)
 
-$(objroot)test/stress/pa/pa_microbench$(EXE): $(objroot)test/stress/pa/pa_microbench.$(O) $(C_JET_OBJS) $(C_TESTLIB_STRESS_OBJS)
+$(objroot)test/stress/pa/pa_microbench$(EXE): $(PA_MICROBENCH_OBJS) $(C_JET_OBJS) $(C_TESTLIB_ANALYZE_OBJS)
 	@mkdir -p $(@D)
 	$(CC) $(LDTARGET) $(filter %.$(O),$^) $(call RPATH,$(objroot)lib) $(LDFLAGS) $(filter-out -lm,$(LIBS)) $(LM) $(EXTRA_LDFLAGS)
-
-$(objroot)test/stress/pa/%.$(O): $(srcroot)test/stress/pa/%.c
-	@mkdir -p $(@D)
-	$(CC) $(INTERNAL_CPPFLAGS) $(CFLAGS) -c $(CPPFLAGS) -DJEMALLOC_STRESS_TEST -I$(objroot)test/include -I$(srcroot)test/include $(CTARGET) $<
-ifdef CC_MM
-	@$(CC) $(INTERNAL_CPPFLAGS) -MM $(CPPFLAGS) -DJEMALLOC_STRESS_TEST -I$(objroot)test/include -I$(srcroot)test/include -MT $@ -o $(@:%.$(O)=%.d) $<
-endif
-
-$(objroot)test/stress/pa/%.$(O): $(srcroot)test/stress/pa/%.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(INTERNAL_CPPFLAGS) $(CXXFLAGS) -c $(CPPFLAGS) -I$(objroot)test/include -I$(srcroot)test/include $(CTARGET) $<
-ifdef CC_MM
-	@$(CXX) $(INTERNAL_CPPFLAGS) -MM $(CPPFLAGS) -I$(objroot)test/include -I$(srcroot)test/include -MT $@ -o $(@:%.$(O)=%.d) $<
-endif
 
 build_lib_shared: $(DSOS)
 build_lib_static: $(STATIC_LIBS)

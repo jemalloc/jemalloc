@@ -1,745 +1,841 @@
 #include "test/jemalloc_test.h"
-
-/* Additional includes for PA functionality */
+#include "jemalloc/internal/arenas_management.h"
+#include "jemalloc/internal/extent.h"
+#include "jemalloc/internal/extent_mmap.h"
+#include "jemalloc/internal/hpa_shard_set.h"
 #include "jemalloc/internal/pa.h"
-#include "jemalloc/internal/tsd.h"
-#include "jemalloc/internal/sz.h"
-#include "jemalloc/internal/base.h"
-#include "jemalloc/internal/ehooks.h"
-#include "jemalloc/internal/nstime.h"
-#include "jemalloc/internal/hpa.h"
-#include "jemalloc/internal/sec.h"
-#include "jemalloc/internal/emap.h"
-#include "jemalloc/internal/psset.h"
+#include "jemalloc/internal/prng.h"
+#include <getopt.h>
+#include <inttypes.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-/*
- * PA Microbenchmark (Simplified Version)
- *
- * This tool reads allocation traces and simulates PA behavior
- * for testing and understanding the allocation patterns.
- *
- * Features:
- * 1. Reads CSV input file with format: shard_ind,operation,size_or_alloc_index,is_frequent
- * 2. Simulates allocations/deallocations tracking
- * 3. Provides basic statistics analysis
- * 4. Validates the framework setup
- */
-
-#define MAX_LINE_LENGTH 1024
-#define MAX_ALLOCATIONS 200000000
-#define MAX_ARENAS 128
-
-typedef enum { PA_ALLOC = 0, PA_DALLOC = 1 } pa_op_t;
+#include "pa_config.h"
+#include "pa_stats.h"
+#include "pa_trace.h"
 
 typedef struct {
-	int      shard_ind;
-	pa_op_t  operation;
-	size_t   size_or_alloc_index;
-	uint64_t nsecs;
-	int      is_frequent;
-} pa_event_t;
+	edata_t  *edata;
+	counts_t *counts;
+	unsigned  source_arena, source_pai;
+} allocation_t;
 
 typedef struct {
-	edata_t *edata;
-	size_t   size;
-	int      shard_ind;
-	bool     active;
-} allocation_record_t;
+	pa_shard_t       pa;
+	pa_shard_stats_t stats;
+	malloc_mutex_t   stats_mtx;
+	counts_t         counts;
+} replay_arena_t;
 
-/* Structure to group per-shard tracking statistics */
 typedef struct {
-	uint64_t alloc_count;     /* Number of allocations */
-	uint64_t dealloc_count;   /* Number of deallocations */
-	uint64_t bytes_allocated; /* Current bytes allocated */
-} shard_stats_t;
+	pa_config_t     cfg;
+	pa_trace_t      trace;
+	pa_stats_t      stats;
+	replay_arena_t *arenas;
+	counts_t       *set_counts[HPA_SHARD_SET_NBANDS];
+	extent_hooks_t  pac_hooks;
+	pa_central_t    central;
+	base_t         *central_base;
+	nstime_t        now;
+} pa_replay_t;
 
-/* Structure to group per-shard PA infrastructure */
-typedef struct {
-	base_t          *base;        /* Base allocator */
-	pa_shard_t       pa_shard;    /* PA shard */
-	pa_shard_stats_t shard_stats; /* PA shard statistics */
-	malloc_mutex_t   stats_mtx;   /* Statistics mutex */
-} shard_infrastructure_t;
+/* The clock and extent hook callbacks have no replay context argument. */
+static pa_replay_t *active_replay;
 
-/*
- * The TSD-local rtree_ctx cache assumes a single rtree per process. JET's
- * malloc init already populates that cache against `arena_emap_global`, so
- * any additional emap we create would silently share the cache and have
- * its registrations leak into JET's leaves. Reuse arena_emap_global to
- * keep the invariant.
- */
-extern emap_t jet_arena_emap_global;
-
-static FILE                *g_stats_output = NULL; /* Output file for stats */
-static size_t               g_alloc_counter = 0; /* Global allocation counter */
-static allocation_record_t *g_alloc_records =
-    NULL;                     /* Global allocation tracking */
-static bool g_use_sec = true; /* Global flag for SEC vs HPA-only */
-/*
- * Override for the number of shards used by the microbench. -1 means use the
- * value implied by the trace (max_shard_id + 1). When set to a positive value,
- * each event's shard_ind is collapsed to (shard_ind % g_nshards_override).
- */
-static int g_nshards_override = -1;
-
-/* Refactored arrays using structures */
-static shard_stats_t *g_shard_stats = NULL; /* Per-shard tracking statistics */
-static shard_infrastructure_t *g_shard_infra =
-    NULL;                         /* Per-shard PA infrastructure */
-static pa_central_t g_pa_central; /* Global PA central */
-
-/*
- * HPA shard opts used by the microbench. Edit these values to control the
- * baseline configuration. Changing these here is what controls the run; the
- * MALLOC_CONF env var is NOT consulted for HPA shard opts in this microbench.
- */
-static hpa_shard_opts_t g_hpa_opts = {
-	/* slab_max_alloc */            128 * 1024,
-	/* hugification_threshold */    HUGEPAGE * 84 / 100,
-	/* dirty_mult */                FXP_INIT_PERCENT(30),
-	/* deferral_allowed */          false,
-	/* hugify_delay_ms */           7804,
-	/* hugify_sync */               false,
-	/* min_purge_interval_ms */     5 * 1000,
-	/* purge_threshold */           HUGEPAGE,
-	/* hugify_style */              hpa_hugify_style_eager
-};
-
-/* Override for curtime */
-static hpa_hooks_t hpa_hooks_override;
-static nstime_t    cur_time_clock;
-
-void
-curtime(nstime_t *r_time, bool first_reading) {
-	if (first_reading) {
-		nstime_init_zero(r_time);
+static void
+replay_time(nstime_t *time) {
+	if (nstime_compare(time, &active_replay->now) < 0) {
+		*time = active_replay->now;
 	}
-	*r_time = cur_time_clock;
 }
 
+/* Replay the HPA state transitions without advising the host kernel. */
 static void
-set_clock(uint64_t nsecs) {
-	nstime_init(&cur_time_clock, nsecs);
+replay_advice(void *ptr, size_t size) {
+	(void)ptr;
+	(void)size;
 }
-
-static void
-init_hpa_hooks() {
-	hpa_hooks_override = hpa_hooks_default;
-	hpa_hooks_override.curtime = curtime;
-}
-
-static void cleanup_pa_infrastructure(int num_shards);
 
 static bool
-initialize_pa_infrastructure(int num_shards) {
+replay_purge_batch(void *vec, size_t vlen, size_t nbytes) {
+	(void)vec;
+	(void)vlen;
+	(void)nbytes;
+	return false;
+}
+
+static bool
+replay_hugify(void *ptr, size_t size, bool sync) {
+	(void)ptr;
+	(void)size;
+	(void)sync;
+	return false;
+}
+
+/* decay_init seeds both the first deadline and future jitter from an address. */
+static void
+seed_decay(decay_t *decay, uint64_t seed) {
+	if (decay_ms_read(decay) > 0) {
+		decay->jitter_state = seed;
+		decay->deadline = decay->epoch;
+		nstime_add(&decay->deadline, &decay->interval);
+		nstime_iadd(&decay->deadline,
+		    prng_range_u64(
+		        &decay->jitter_state, nstime_ns(&decay->interval)));
+	}
+}
+
+static bool
+boot_shard_sets(tsdn_t *tsdn, pa_replay_t *r) {
+	hpa_shard_sets_t *sets = &hpa_shard_sets_global;
+	if (hpa_shard_sets_boot(tsdn, sets, r->central_base, &r->central.hpa,
+	        &arena_emap_global, &r->arenas[0].pa.edata_cache,
+	        &r->cfg.layout, &r->cfg.hpa_opts, &r->cfg.hpa_sec)) {
+		return true;
+	}
+	for (unsigned s = 0; s < sets->nsets; s++) {
+		const hpa_shard_set_t *set = &sets->sets[s];
+		r->set_counts[s] = base_alloc(tsdn, r->central_base,
+		    set->nshards * sizeof(counts_t), CACHELINE);
+		if (r->set_counts[s] == NULL) {
+			return true;
+		}
+		printf("Shard set %u: usable sizes up to %zu, %u shards\n", s,
+		    set->size_max, set->nshards);
+	}
+	for (unsigned i = 0; i < r->trace.narenas && i < manual_arena_base;
+	    i++) {
+		pa_shard_enable_hpa_sets(&r->arenas[i].pa);
+	}
+	return false;
+}
+
+/* Keep offsets of aligned PAC splits independent of mmap placement. */
+static void *
+replay_map(extent_hooks_t *hooks, void *new_addr, size_t size, size_t alignment,
+    bool *zero, bool *commit, unsigned ind) {
+	if (new_addr == NULL) {
+		alignment = max_zu(
+		    alignment, active_replay->trace.max_alignment[ind]);
+	}
+	return ehooks_default_extent_hooks.alloc(
+	    hooks, new_addr, size, alignment, zero, commit, ind);
+}
+
+static bool
+init_arena(tsdn_t *tsdn, pa_replay_t *r, unsigned ind) {
+	replay_arena_t *a = &r->arenas[ind];
+	if (malloc_mutex_init(&a->stats_mtx, "pa_shard_stats",
+	        WITNESS_RANK_OMIT, malloc_mutex_rank_exclusive)) {
+		return true;
+	}
+	const extent_hooks_t *hooks = opt_retain
+	        && r->trace.max_alignment[ind] > PAGE
+	    ? &r->pac_hooks
+	    : &ehooks_default_extent_hooks;
+	base_t               *base = base_new(
+            tsdn, ind, hooks, /* metadata_use_hooks */ false);
+	if (base == NULL) {
+		return true;
+	}
+	/* As in arena_create_huge_arena() without background threads. */
+	bool huge = r->cfg.narenas != 0 && ind == r->cfg.narenas
+	    && r->cfg.oversize_threshold <= SC_LARGE_MAXCLASS;
+	ssize_t dirty = r->cfg.dirty_decay_ms;
+	ssize_t muzzy = r->cfg.muzzy_decay_ms;
+	if (pa_shard_init(tsdn, &a->pa, &r->central, &arena_emap_global, base,
+	        ind, &a->stats, &a->stats_mtx, &r->now,
+	        r->cfg.oversize_threshold, huge && dirty > 0 ? 0 : dirty,
+	        huge && muzzy > 0 ? 0 : muzzy)) {
+		base_delete(tsdn, base);
+		return true;
+	}
+	seed_decay(&a->pa.pac.decay_dirty, 2 * ind);
+	seed_decay(&a->pa.pac.decay_muzzy, 2 * ind + 1);
+	if (r->cfg.hpa && (!r->cfg.shard_sets || ind >= manual_arena_base)) {
+		return pa_shard_enable_hpa(
+		    tsdn, &a->pa, &r->cfg.hpa_opts, &r->cfg.hpa_sec);
+	}
+	return false;
+}
+
+static bool
+init_replay(tsdn_t *tsdn, pa_replay_t *r) {
+	/* The default extent hooks consult the JET arena for DSS precedence. */
+	for (unsigned i = 0; i < r->trace.narenas; i++) {
+		if (arena_get(tsdn, i, true) == NULL) {
+			fprintf(stderr, "Cannot initialize JET arena %u\n", i);
+			return true;
+		}
+	}
+	nstime_update = replay_time;
+	opt_pac_sec_opts = r->cfg.pac_sec;
+	init_system_thp_mode = r->cfg.system_thp_mode;
+	opt_experimental_hpa_start_huge_if_thp_always =
+	    r->cfg.start_huge_if_thp_always;
+	opt_experimental_hpa_enforce_hugify = r->cfg.enforce_hugify;
+	if (r->cfg.shard_sets) {
+		manual_arena_base_set(r->cfg.narenas == 0 ? r->trace.narenas
+		                                          : r->cfg.narenas
+		            + (r->cfg.oversize_threshold <= SC_LARGE_MAXCLASS));
+	}
+	r->pac_hooks = ehooks_default_extent_hooks;
+	r->pac_hooks.alloc = replay_map;
+	r->pac_hooks.dalloc =
+	    NULL; /* Retain mappings, as in ehooks_dalloc_will_fail. */
+	r->central_base = base_new(
+	    tsdn, 0, &ehooks_default_extent_hooks, false);
+	if (r->central_base == NULL) {
+		return true;
+	}
+	r->arenas = base_alloc(tsdn, r->central_base,
+	    r->trace.narenas * sizeof(replay_arena_t), CACHELINE);
+	hpa_hooks_t hooks = hpa_hooks_default;
+	hooks.hugify = replay_hugify;
+	hooks.purge = hooks.dehugify = replay_advice;
+	hooks.vectorized_purge = replay_purge_batch;
+	if (r->arenas == NULL
+	    || pa_central_init(
+	        &r->central, r->central_base, r->cfg.hpa, &hooks)) {
+		return true;
+	}
+	for (unsigned i = 0; i < r->trace.narenas; i++) {
+		if (init_arena(tsdn, r, i)) {
+			fprintf(stderr, "Cannot initialize PA arena %u\n", i);
+			return true;
+		}
+	}
+	return r->cfg.shard_sets && boot_shard_sets(tsdn, r);
+}
+
+static hpa_shard_t *
+set_shard(hpa_shard_set_t *set, unsigned j) {
+	return (hpa_shard_t *)atomic_load_p(&set->shards[j], ATOMIC_ACQUIRE);
+}
+
+static void
+destroy_replay(tsdn_t *tsdn, pa_replay_t *r) {
+	/* The sets borrow arena 0's edata cache. */
+	hpa_shard_sets_t *sets = &hpa_shard_sets_global;
+	for (unsigned s = 0; s < sets->nsets; s++) {
+		hpa_shard_set_t *set = &sets->sets[s];
+		for (unsigned j = 0; j < set->nshards; j++) {
+			hpa_shard_t *hpa = set_shard(set, j);
+			if (hpa != NULL) {
+				hpa_shard_destroy(tsdn, hpa);
+			}
+		}
+	}
+	memset(sets, 0, sizeof(*sets));
+	for (unsigned i = 0; r->arenas != NULL && i < r->trace.narenas; i++) {
+		pa_shard_t *pa = &r->arenas[i].pa;
+		if (pa->base != NULL) {
+			pa_shard_flush(tsdn, pa, /* all */ true);
+			pa_shard_destroy(tsdn, pa);
+			base_delete(tsdn, pa->base);
+		}
+	}
+	if (r->central_base != NULL) {
+		base_delete(tsdn, r->central_base);
+	}
+}
+
+static void
+print_all_stats(pa_replay_t *r, FILE *out, size_t operation_count) {
+	uint64_t elapsed = nstime_ns(&r->now);
+	for (unsigned i = 0; i < r->trace.narenas; i++) {
+		replay_arena_t *a = &r->arenas[i];
+		if (!pa_shard_on_hpa_sets(&a->pa)) {
+			pa_stats_row(out, operation_count, elapsed, i, -1, 0,
+			    &a->counts, a->pa.ever_used_hpa ? &a->pa.hpa : NULL,
+			    &a->pa.pac);
+		} else if (a->counts.nalloc[EXTENT_PAI_PAC] != 0) {
+			pa_stats_row(out, operation_count, elapsed, i, -2, 0,
+			    &a->counts, NULL, &a->pa.pac);
+		}
+	}
+	for (unsigned s = 0; s < hpa_shard_sets_global.nsets; s++) {
+		hpa_shard_set_t *set = &hpa_shard_sets_global.sets[s];
+		for (unsigned j = 0; j < set->nshards; j++) {
+			hpa_shard_t *hpa = set_shard(set, j);
+			if (hpa != NULL) {
+				pa_stats_row(out, operation_count, elapsed, j,
+				    (int)s, set->size_max, &r->set_counts[s][j],
+				    hpa, NULL);
+			}
+		}
+	}
+}
+
+static counts_t *
+allocation_counts(
+    pa_replay_t *r, replay_arena_t *a, edata_t *edata, size_t usize) {
+	if (!pa_shard_on_hpa_sets(&a->pa)
+	    || edata_pai_get(edata) != EXTENT_PAI_HPA) {
+		return &a->counts;
+	}
+	hpa_shard_set_t *set = hpa_shard_sets_lookup(
+	    &hpa_shard_sets_global, usize);
+	hpa_shard_t *owner = hpdata_shard_get(edata_ps_get(edata));
+	assert(set != NULL && set_shard(set, owner->ind) == owner);
+	return &r->set_counts[set - hpa_shard_sets_global.sets][owner->ind];
+}
+
+static bool
+allocate(tsdn_t *tsdn, pa_replay_t *r, replay_arena_t *a, allocation_t *record,
+    const pa_event_t *event) {
+	bool   move = event->operation == PA_RESIZE;
+	size_t size = move ? event->resize_size : event->size_or_alloc_index;
 	/*
-	 * Note when we call malloc, it resolves to je_malloc, while internal
-	 * functions like base_new resolve to jet_malloc.  This is because this
-	 * file is compiled with -DJEMALLOC_JET as a test.  This allows us to
-	 * completely isolate the PA infrastructure benchmark from the rest of
-	 * the jemalloc usage.
-	*/
-	void *dummy_jet = jet_malloc(16);
-	if (dummy_jet == NULL) {
-		fprintf(stderr, "Failed to initialize JET jemalloc\n");
-		return 1;
+	 * An allocation records the zero flag already passed to pa_alloc.
+	 * An expansion records the caller's request. For a replacement, apply
+	 * the same threshold as arena_extent_alloc_large.
+	 */
+	bool zero = event->zero
+	    && (!move || event->usize >= r->cfg.calloc_madvise_threshold);
+	bool     work = false;
+	edata_t *edata = pa_alloc(tsdn, &a->pa, size, event->usize,
+	    move ? PAGE : event->alignment, event->slab, zero, event->guarded,
+	    &work);
+	if (work) {
+		pa_shard_handle_deferred_work(tsdn, &a->pa);
 	}
-
-	/* Force JET system to be fully initialized */
-	if (jet_mallctl("epoch", NULL, NULL, NULL, 0) != 0) {
-		fprintf(stderr, "Failed to initialize JET system fully\n");
-		jet_free(dummy_jet);
-		return 1;
-	}
-	jet_free(dummy_jet);
-
-	/* Allocate shard tracking statistics */
-	g_shard_stats = calloc(num_shards, sizeof(shard_stats_t));
-	if (g_shard_stats == NULL) {
-		printf("DEBUG: Failed to allocate shard stats\n");
+	if (edata == NULL) {
 		return true;
 	}
-
-	/* Allocate shard infrastructure */
-	g_shard_infra = calloc(num_shards, sizeof(shard_infrastructure_t));
-	if (g_shard_infra == NULL) {
-		printf("DEBUG: Failed to allocate shard infrastructure\n");
-		free(g_shard_stats);
-		return true;
-	}
-
-	/* Initialize one base allocator for PA central */
-	base_t *central_base = base_new(tsd_tsdn(tsd_fetch()), 0 /* ind */,
-	    (extent_hooks_t *)&ehooks_default_extent_hooks,
-	    /* metadata_use_hooks */ true);
-	if (central_base == NULL) {
-		printf("DEBUG: Failed to create central_base\n");
-		free(g_shard_stats);
-		free(g_shard_infra);
-		return true;
-	}
-
-	/* Initialize PA central with HPA enabled */
-	init_hpa_hooks();
-	if (pa_central_init(&g_pa_central, central_base, true /* hpa */,
-	        &hpa_hooks_override)) {
-		printf("DEBUG: Failed to initialize PA central\n");
-		base_delete(tsd_tsdn(tsd_fetch()), central_base);
-		free(g_shard_stats);
-		free(g_shard_infra);
-		return true;
-	}
-
-	/* jet_arena_emap_global was already initialized by JET malloc init. */
-
-	for (int i = 0; i < num_shards; i++) {
-		/* Create a separate base allocator for each shard */
-		g_shard_infra[i].base = base_new(tsd_tsdn(tsd_fetch()),
-		    i /* ind */, (extent_hooks_t *)&ehooks_default_extent_hooks,
-		    /* metadata_use_hooks */ true);
-		if (g_shard_infra[i].base == NULL) {
-			printf("DEBUG: Failed to create base %d\n", i);
-			/* Clean up partially initialized shards */
-			cleanup_pa_infrastructure(num_shards);
-			return true;
-		}
-
-		/* Initialize stats mutex */
-		if (malloc_mutex_init(&g_shard_infra[i].stats_mtx,
-		        "pa_shard_stats", WITNESS_RANK_OMIT,
-		        malloc_mutex_rank_exclusive)) {
-			printf(
-			    "DEBUG: Failed to initialize stats mutex %d\n", i);
-			/* Clean up partially initialized shards */
-			cleanup_pa_infrastructure(num_shards);
-			return true;
-		}
-
-		/* Initialize PA shard */
-		nstime_t cur_time;
-		nstime_init_zero(&cur_time);
-
-		if (pa_shard_init(tsd_tsdn(tsd_fetch()),
-		        &g_shard_infra[i].pa_shard, &g_pa_central,
-		        &jet_arena_emap_global /* emap (shared) */,
-		        g_shard_infra[i].base, i /* ind */,
-		        &g_shard_infra[i].shard_stats /* stats */,
-		        &g_shard_infra[i].stats_mtx /* stats_mtx */,
-		        &cur_time /* cur_time */,
-		        SIZE_MAX /* oversize_threshold */,
-		        -1 /* dirty_decay_ms */, -1 /* muzzy_decay_ms */)) {
-			printf("DEBUG: Failed to initialize PA shard %d\n", i);
-			/* Clean up partially initialized shards */
-			cleanup_pa_infrastructure(num_shards);
-			return true;
-		}
-
-		/* Enable HPA for this shard with proper configuration */
-		hpa_shard_opts_t hpa_opts = g_hpa_opts;
-
-		sec_opts_t sec_opts = HPA_SEC_OPTS_DEFAULT;
-		if (!g_use_sec) {
-			/* Disable SEC by setting nshards to 0 */
-			sec_opts.nshards = 0;
-		}
-
-		if (pa_shard_enable_hpa(tsd_tsdn(tsd_fetch()),
-		        &g_shard_infra[i].pa_shard, &hpa_opts, &sec_opts)) {
-			fprintf(
-			    stderr, "Failed to enable HPA on shard %d\n", i);
-			/* Clean up partially initialized shards */
-			cleanup_pa_infrastructure(num_shards);
-			return true;
-		}
-	}
-
-	printf("PA infrastructure configured: HPA=enabled, SEC=%s\n",
-	    g_use_sec ? "enabled" : "disabled");
-
+	extent_pai_t pai = edata_pai_get(edata);
+	counts_t    *counts = allocation_counts(r, a, edata, event->usize);
+	*record = (allocation_t){
+	    edata, counts, event->arena, event->source_pai};
+	counts->nalloc[pai]++;
+	counts->bytes[pai] += size;
+	counts->resize_moves += move;
 	return false;
 }
 
 static void
-cleanup_pa_infrastructure(int num_shards) {
-	if (g_shard_infra != NULL) {
-		for (int i = 0; i < num_shards; i++) {
-			pa_shard_destroy(
-			    tsd_tsdn(tsd_fetch()), &g_shard_infra[i].pa_shard);
-			if (g_shard_infra[i].base != NULL) {
-				base_delete(tsd_tsdn(tsd_fetch()),
-				    g_shard_infra[i].base);
-			}
-		}
-		free(g_shard_infra);
-		g_shard_infra = NULL;
+deallocate(tsdn_t *tsdn, pa_shard_t *pa, allocation_t *record) {
+	edata_t *edata = record->edata;
+	record->counts->bytes[edata_pai_get(edata)] -= edata_size_get(edata);
+	record->counts->ndalloc++;
+	bool work = false;
+	pa_dalloc(tsdn, pa, edata, &work);
+	if (work) {
+		pa_shard_handle_deferred_work(tsdn, pa);
 	}
-
-	if (g_shard_stats != NULL) {
-		free(g_shard_stats);
-		g_shard_stats = NULL;
-	}
+	record->edata = NULL;
 }
 
 static bool
-parse_csv_line(const char *line, pa_event_t *event) {
-	/* Expected format: shard_ind,operation,size_or_alloc_index,is_frequent */
-	int operation;
-	int fields = sscanf(line, "%d,%d,%zu,%lu,%d", &event->shard_ind,
-	    &operation, &event->size_or_alloc_index, &event->nsecs,
-	    &event->is_frequent);
-
-	if (fields < 4) { /* is_frequent is optional */
+resize_extent(tsdn_t *tsdn, pa_replay_t *r, replay_arena_t *a,
+    allocation_t *record, const pa_event_t *event, size_t *moves) {
+	pa_shard_t *pa = &a->pa;
+	edata_t    *edata = record->edata;
+	size_t      old_size = edata_size_get(edata);
+	size_t      new_size = event->resize_size;
+	if (old_size == new_size || (new_size < old_size && event->zero)
+	    || edata_guarded_get(edata) || edata_slab_get(edata)) {
+		return true;
+	}
+	szind_t szind = sz_size2index(event->usize);
+	bool    work = false;
+	bool    failed = new_size > old_size
+	       ? pa_expand(tsdn, pa, edata, old_size, new_size, szind, event->zero,
+	             &work)
+	       : pa_shrink(tsdn, pa, edata, old_size, new_size, szind, &work);
+	if (work) {
+		pa_shard_handle_deferred_work(tsdn, pa);
+	}
+	if (!failed) {
+		uint64_t *bytes = &record->counts->bytes[edata_pai_get(edata)];
+		*bytes = *bytes - old_size + new_size;
 		return false;
 	}
-
-	if (fields == 4) {
-		event->is_frequent = 0; /* Default value */
+	/* A different layout can block the original in-place expansion. */
+	allocation_t old = *record;
+	if (allocate(tsdn, r, a, record, event)) {
+		return true;
 	}
-
-	if (operation == 0) {
-		event->operation = PA_ALLOC;
-	} else if (operation == 1) {
-		event->operation = PA_DALLOC;
-	} else {
-		return false;
-	}
-
-	return true;
+	deallocate(tsdn, pa, &old);
+	(*moves)++;
+	return false;
 }
 
-static size_t
-load_trace_file(const char *filename, pa_event_t **events, int *max_shard_id) {
-	FILE *file = fopen(filename, "r");
-	if (!file) {
-		fprintf(stderr, "Failed to open trace file: %s\n", filename);
-		return 0;
-	}
-
-	*events = malloc(MAX_ALLOCATIONS * sizeof(pa_event_t));
-	if (!*events) {
-		fclose(file);
-		return 0;
-	}
-
-	char   line[MAX_LINE_LENGTH];
-	size_t count = 0;
-	*max_shard_id = 0;
-
-	/* Skip header line */
-	if (fgets(line, sizeof(line), file) == NULL) {
-		fclose(file);
-		free(*events);
-		return 0;
-	}
-
-	while (fgets(line, sizeof(line), file) && count < MAX_ALLOCATIONS) {
-		if (parse_csv_line(line, &(*events)[count])) {
-			if ((*events)[count].shard_ind > *max_shard_id) {
-				*max_shard_id = (*events)[count].shard_ind;
-			}
-			count++;
-		}
-	}
-
-	fclose(file);
-	printf("Loaded %zu events from %s\n", count, filename);
-	printf("Maximum shard ID found: %d\n", *max_shard_id);
-	return count;
+/* Use the same SEC preference for every event on a captured thread. */
+static uint8_t
+sec_slot(uint32_t tid, extent_pai_t pai, size_t nshards) {
+	uint64_t seed = 2 * (uint64_t)tid + pai;
+	return nshards <= 1 ? 0 : (uint8_t)prng_range_u64(&seed, nshards);
 }
 
-static void
-collect_hpa_stats(int shard_id, hpa_shard_stats_t *hpa_stats_out) {
-	/* Get tsdn for statistics collection */
-	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-
-	/* Clear the output structure */
-	memset(hpa_stats_out, 0, sizeof(hpa_shard_stats_t));
-
-	/* Check if this shard has HPA enabled */
-	if (!g_shard_infra[shard_id].pa_shard.ever_used_hpa) {
-		return;
-	}
-
-	/* Merge HPA statistics from the shard */
-	hpa_shard_stats_merge(
-	    tsdn, &g_shard_infra[shard_id].pa_shard.hpa, hpa_stats_out);
-}
-
-static void
-print_shard_stats(int shard_id, size_t operation_count) {
-	if (!g_stats_output) {
-		return;
-	}
-
-	/* Collect HPA statistics */
-	hpa_shard_stats_t hpa_stats;
-	collect_hpa_stats(shard_id, &hpa_stats);
-	psset_stats_t *psset_stats = &hpa_stats.psset_stats;
-
-	/* Total pageslabs */
-	size_t total_pageslabs = psset_stats->merged.npageslabs;
-
-	/* Full pageslabs breakdown by hugification */
-	size_t full_pageslabs_non_huge =
-	    psset_stats->full_slabs[0].npageslabs; /* [0] = non-hugified */
-	size_t full_pageslabs_huge =
-	    psset_stats->full_slabs[1].npageslabs; /* [1] = hugified */
-	size_t full_pageslabs_total = full_pageslabs_non_huge
-	    + full_pageslabs_huge;
-
-	/* Empty pageslabs breakdown by hugification */
-	size_t empty_pageslabs_non_huge =
-	    psset_stats->empty_slabs[0].npageslabs; /* [0] = non-hugified */
-	size_t empty_pageslabs_huge =
-	    psset_stats->empty_slabs[1].npageslabs; /* [1] = hugified */
-	size_t empty_pageslabs_total = empty_pageslabs_non_huge
-	    + empty_pageslabs_huge;
-
-	/* Hugified pageslabs (full + empty + partial) */
-	size_t hugified_pageslabs = full_pageslabs_huge + empty_pageslabs_huge;
-	/* Add hugified partial slabs */
-	for (int i = 0; i < PSSET_NPSIZES; i++) {
-		hugified_pageslabs +=
-		    psset_stats->nonfull_slabs[i][1].npageslabs;
-	}
-
-	/* Dirty bytes */
-	size_t   dirty_bytes = psset_stats->merged.ndirty * PAGE;
-	uint64_t npurge_passes = hpa_stats.nonderived_stats.npurge_passes;
-	uint64_t npurges = hpa_stats.nonderived_stats.npurges;
-
-	assert(g_use_sec
-	    || psset_stats->merged.nactive * PAGE
-	        == g_shard_stats[shard_id].bytes_allocated);
-	/* Output enhanced stats with detailed breakdown */
-	fprintf(g_stats_output,
-	    "%zu,%d,%lu,%lu,%lu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%lu,%lu,%lu"
-	    ",%lu,%lu\n",
-	    operation_count, shard_id, g_shard_stats[shard_id].alloc_count,
-	    g_shard_stats[shard_id].dealloc_count,
-	    g_shard_stats[shard_id].bytes_allocated, total_pageslabs,
-	    full_pageslabs_total, empty_pageslabs_total, hugified_pageslabs,
-	    full_pageslabs_non_huge, full_pageslabs_huge,
-	    empty_pageslabs_non_huge, empty_pageslabs_huge, dirty_bytes,
-	    hpa_stats.nonderived_stats.nhugifies,
-	    hpa_stats.nonderived_stats.nhugify_failures,
-	    hpa_stats.nonderived_stats.ndehugifies, npurge_passes, npurges);
-	fflush(g_stats_output);
-}
-
-static void
+static bool
 simulate_trace(
-    int num_shards, pa_event_t *events, size_t count, size_t stats_interval) {
-	uint64_t total_allocs = 0, total_deallocs = 0;
-	uint64_t total_allocated_bytes = 0;
-
-	printf("Starting simulation with %zu events across %d shards...\n",
-	    count, num_shards);
-
-	for (size_t i = 0; i < count; i++) {
-		pa_event_t *event = &events[i];
-		/*
-		 * Collapse trace shard index into the active shard space. With
-		 * no override num_shards == max_shard_id+1, so this is a no-op.
-		 */
-		int shard_ind = event->shard_ind % num_shards;
-
-		set_clock(event->nsecs);
-		switch (event->operation) {
-		case PA_ALLOC: {
-			size_t size = event->size_or_alloc_index;
-
-			/* Get tsdn and calculate parameters for PA */
-			tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-			bool    slab =
-			    event
-			        ->is_frequent; /* Use frequent_reuse for slab */
-			bool deferred_work_generated = false;
-
-			/* Allocate using PA allocator */
-			edata_t *edata = pa_alloc(tsdn,
-			    &g_shard_infra[shard_ind].pa_shard, size,
-			    size /* usize */, PAGE /* alignment */, slab,
-			    false /* zero */, false /* guarded */,
-			    &deferred_work_generated);
-
-			if (edata != NULL) {
-				/* Store allocation record */
-				g_alloc_records[g_alloc_counter].edata = edata;
-				g_alloc_records[g_alloc_counter].size = size;
-				g_alloc_records[g_alloc_counter].shard_ind =
-				    shard_ind;
-				g_alloc_records[g_alloc_counter].active = true;
-				g_alloc_counter++;
-
-				/* Update shard-specific stats */
-				g_shard_stats[shard_ind].alloc_count++;
-				g_shard_stats[shard_ind].bytes_allocated += size;
-
-				total_allocs++;
-				total_allocated_bytes += size;
-			}
-			break;
+    pa_replay_t *r, allocation_t *records, FILE *stats, size_t interval) {
+	pa_trace_t *trace = &r->trace;
+	size_t      nallocs = 0, frees = 0, moves = 0;
+	tsd_t      *tsd = tsd_fetch();
+	tsdn_t     *tsdn = tsd_tsdn(tsd);
+	for (size_t i = 0; i < trace->count; i++) {
+		pa_event_t e;
+		if (pa_trace_next(trace, &e) != 1
+		    || (e.operation == PA_ALLOC && nallocs == trace->nallocs)) {
+			fprintf(stderr, "Trace changed at line %zu\n", i + 2);
+			return true;
 		}
-		case PA_DALLOC: {
-			size_t alloc_index = event->size_or_alloc_index;
-			if (alloc_index < g_alloc_counter
-			    && g_alloc_records[alloc_index].active
-			    && g_alloc_records[alloc_index].shard_ind
-			        == shard_ind) {
-				/* Get tsdn for PA */
-				tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-				bool    deferred_work_generated = false;
-
-				/* Deallocate using PA allocator */
-				pa_dalloc(tsdn,
-				    &g_shard_infra[shard_ind].pa_shard,
-				    g_alloc_records[alloc_index].edata,
-				    &deferred_work_generated);
-
-				/* Update shard-specific stats */
-				g_shard_stats[shard_ind].dealloc_count++;
-				g_shard_stats[shard_ind].bytes_allocated -=
-				    g_alloc_records[alloc_index].size;
-
-				g_alloc_records[alloc_index].active = false;
-				total_deallocs++;
+		nstime_init(&r->now, e.nsecs);
+		tsd_sec_shard_set(tsd,
+		    sec_slot(e.tid, EXTENT_PAI_HPA, r->cfg.hpa_sec.nshards));
+		tsd_pac_sec_shard_set(tsd,
+		    sec_slot(e.tid, EXTENT_PAI_PAC, r->cfg.pac_sec.nshards));
+		replay_arena_t *a = &r->arenas[e.arena % r->trace.narenas];
+		pa_shard_t     *shard = &a->pa;
+		if (e.operation == PA_ALLOC) {
+			allocation_t *record = &records[nallocs++];
+			if (allocate(tsdn, r, a, record, &e)) {
+				fprintf(stderr,
+				    "PA allocation failed at event %zu\n", i);
+				return true;
 			}
-			break;
-		}
-		}
-
-		/* Periodic stats output and progress reporting */
-		if (stats_interval > 0 && (i + 1) % stats_interval == 0) {
-			/* Print stats for all shards */
-			for (int j = 0; j < num_shards; j++) {
-				print_shard_stats(j, i + 1);
+			bool hpa = edata_pai_get(record->edata)
+			    == EXTENT_PAI_HPA;
+			pa_stats_record(&r->stats, &e, hpa);
+		} else {
+			size_t index = e.size_or_alloc_index;
+			if (index >= nallocs || records[index].edata == NULL
+			    || records[index].source_arena != e.arena
+			    || records[index].source_pai != e.source_pai) {
+				fprintf(stderr,
+				    "Invalid allocation reference at event %zu\n",
+				    i);
+				return true;
 			}
+			allocation_t *record = &records[index];
+			if (e.operation == PA_DALLOC) {
+				edata_t *edata = record->edata;
+				if (e.slab != edata_slab_get(edata)
+				    || e.guarded != edata_guarded_get(edata)
+				    || e.usize != edata_usize_get(edata)) {
+					fprintf(stderr,
+					    "Free metadata mismatch at event %zu\n",
+					    i);
+					return true;
+				}
+				deallocate(tsdn, shard, record);
+				frees++;
+			} else if (resize_extent(
+			               tsdn, r, a, record, &e, &moves)) {
+				fprintf(stderr,
+				    "PA resize failed at event %zu\n", i);
+				return true;
+			}
+		}
+		if (r->cfg.dirty_decay_ms > 0 || r->cfg.muzzy_decay_ms > 0) {
+			pa_shard_do_deferred_work(tsdn, shard, false);
+		}
+		if (stats != NULL
+		    && ((interval != 0 && (i + 1) % interval == 0)
+		        || i + 1 == trace->count)) {
+			print_all_stats(r, stats, i + 1);
 		}
 	}
-
-	printf("\nSimulation completed:\n");
-	printf("  Total allocations: %lu\n", total_allocs);
-	printf("  Total deallocations: %lu\n", total_deallocs);
-	printf("  Total allocated: %lu bytes\n", total_allocated_bytes);
-	printf("  Active allocations: %lu\n", g_alloc_counter - total_deallocs);
-
-	/* Print final stats for all shards */
-	printf("\nFinal shard statistics:\n");
-	for (int i = 0; i < num_shards; i++) {
-		printf(
-		    "  Shard %d: Allocs=%lu, Deallocs=%lu, Active Bytes=%lu\n",
-		    i, g_shard_stats[i].alloc_count,
-		    g_shard_stats[i].dealloc_count,
-		    g_shard_stats[i].bytes_allocated);
-
-		/* Final stats to file */
-		print_shard_stats(i, count);
-	}
+	printf(
+	    "Total allocations: %zu\nTotal deallocations: %zu\n"
+	    "Active allocations: %zu\n",
+	    nallocs, frees, nallocs - frees);
+	printf("Resize moves: %zu\n", moves);
+	pa_stats_summary(&r->stats);
+	return false;
 }
 
-static void
-cleanup_remaining_allocations(int num_shards) {
-	size_t cleaned_up = 0;
+static bool
+run_replay(pa_replay_t *r, FILE *stats, size_t interval) {
+	const pa_trace_t *trace = &r->trace;
+	allocation_t *records = calloc(trace->nallocs, sizeof(allocation_t));
+	if (records == NULL) {
+		perror("Allocation index");
+		return true;
+	}
+	tsd_t            *tsd = tsd_fetch();
+	tsdn_t           *tsdn = tsd_tsdn(tsd);
+	unsigned          saved_manual_base = manual_arena_base;
+	system_thp_mode_t saved_thp_mode = init_system_thp_mode;
+	bool saved_start_huge = opt_experimental_hpa_start_huge_if_thp_always;
+	bool saved_enforce_hugify = opt_experimental_hpa_enforce_hugify;
+	sec_opts_t       saved_pac_sec = opt_pac_sec_opts;
+	nstime_update_t *saved_clock = nstime_update;
+	uint8_t          saved_sec_slot = tsd_sec_shard_get(tsd);
+	uint8_t          saved_pac_slot = tsd_pac_sec_shard_get(tsd);
 
-	printf("Cleaning up remaining allocations...\n");
-
-	for (size_t i = 0; i < g_alloc_counter; i++) {
-		if (g_alloc_records[i].active) {
-			int shard_ind = g_alloc_records[i].shard_ind;
-			if (shard_ind < num_shards) {
-				tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-				bool    deferred_work_generated = false;
-
-				pa_dalloc(tsdn,
-				    &g_shard_infra[shard_ind].pa_shard,
-				    g_alloc_records[i].edata,
-				    &deferred_work_generated);
-
-				g_alloc_records[i].active = false;
-				cleaned_up++;
+	active_replay = r;
+	bool failed = init_replay(tsdn, r);
+	if (!failed) {
+		failed = simulate_trace(r, records, stats, interval);
+		for (size_t i = 0; i < trace->nallocs; i++) {
+			edata_t *edata = records[i].edata;
+			if (edata != NULL) {
+				bool     work = false;
+				unsigned ind = edata_arena_ind_get(edata);
+				pa_dalloc(
+				    tsdn, &r->arenas[ind].pa, edata, &work);
 			}
 		}
 	}
-
-	printf("Cleaned up %zu remaining allocations\n", cleaned_up);
+	destroy_replay(tsdn, r);
+	manual_arena_base_set(saved_manual_base);
+	opt_pac_sec_opts = saved_pac_sec;
+	init_system_thp_mode = saved_thp_mode;
+	opt_experimental_hpa_start_huge_if_thp_always = saved_start_huge;
+	opt_experimental_hpa_enforce_hugify = saved_enforce_hugify;
+	nstime_update = saved_clock;
+	active_replay = NULL;
+	tsd_sec_shard_set(tsd, saved_sec_slot);
+	tsd_pac_sec_shard_set(tsd, saved_pac_slot);
+	free(records);
+	return failed;
 }
 
 static void
 print_usage(const char *program) {
-	printf("Usage: %s [options] <trace_file.csv>\n", program);
-	printf("Options:\n");
-	printf("  -h, --help           Show this help message\n");
+	printf("Usage: %s [options] trace.csv\n", program);
 	printf(
-	    "  -o, --output FILE    Output file for statistics (default: stdout)\n");
-	printf("  -s, --sec            Use SEC (default)\n");
-	printf("  -p, --hpa-only       Use HPA only (no SEC)\n");
-	printf(
-	    "  -i, --interval N     Stats print interval (default: 100000, 0=disable)\n");
-	printf(
-	    "  -n, --nshards N      Force using N shards (events routed via shard_ind %% N).\n"
-	    "                       Default: derived from trace (max_shard_id + 1)\n");
-	printf(
-	    "\nTrace file format: shard_ind,operation,size_or_alloc_index,is_frequent\n");
-	printf("  - operation: 0=alloc, 1=dealloc\n");
-	printf("  - is_frequent: optional column\n");
+	    "  --config FILE             Service key:value settings\n"
+	    "  --override KEY:VALUE,...  Override service settings for this replay\n"
+	    "  --shard-sets LAYOUT       Enable HPA shard sets, e.g. '4|0|4'\n"
+	    "  --hpa-slab-max-alloc N    HPA extent limit in bytes\n"
+	    "  --coverage FILE           HPA requests and bytes by usable size\n"
+	    "  -o, --output FILE         Write per-shard statistics\n"
+	    "  -i, --interval N          Report every N events (0 for final only)\n"
+	    "  -n, --nshards N           Map arena indices modulo N\n"
+	    "  -h, --help                Show this help\n");
+}
+
+static bool
+parse_count(const char *value, size_t *out) {
+	char *end;
+	errno = 0;
+	uintmax_t n = strtoumax(value, &end, 10);
+	if (*value < '0' || *value > '9' || *end != '\0' || errno != 0
+	    || n > SIZE_MAX) {
+		fprintf(stderr, "Invalid count: %s\n", value);
+		return true;
+	}
+	*out = (size_t)n;
+	return false;
+}
+
+static bool
+same_file(const char *a, const char *b) {
+	if (a == NULL || b == NULL) {
+		return false;
+	}
+	struct stat x, y;
+	return strcmp(a, b) == 0
+	    || (stat(a, &x) == 0 && stat(b, &y) == 0 && x.st_dev == y.st_dev
+	        && x.st_ino == y.st_ino);
+}
+
+static bool
+stat_parent(const char *path, const char *name, struct stat *st) {
+	if (name == path) {
+		return stat(".", st) != 0;
+	}
+	size_t len = name - path;
+	char  *dir = malloc(len + 1);
+	if (dir == NULL) {
+		return true;
+	}
+	memcpy(dir, path, len);
+	dir[len] = '\0';
+	bool failed = stat(dir, st) != 0;
+	free(dir);
+	return failed;
+}
+
+typedef struct {
+	const char *path;
+	const char *name;
+	struct stat parent;
+	char       *temp;
+	FILE       *file;
+	mode_t      mode;
+} output_t;
+
+/* The two output names can alias even when neither file exists yet. */
+static bool
+same_output(const output_t *a, const output_t *b) {
+	return a->path != NULL && b->path != NULL
+	    && (same_file(a->path, b->path)
+	        || (a->parent.st_dev == b->parent.st_dev
+	            && a->parent.st_ino == b->parent.st_ino
+	            && strcmp(a->name, b->name) == 0));
+}
+
+static bool
+output_check(output_t *out) {
+	if (out->path == NULL) {
+		return false;
+	}
+	if (*out->path == '\0') {
+		fprintf(stderr, "Empty output filename\n");
+		return true;
+	}
+	const char *slash = strrchr(out->path, '/');
+	out->name = slash == NULL ? out->path : slash + 1;
+	if (stat_parent(out->path, out->name, &out->parent)) {
+		perror(out->path);
+		return true;
+	}
+	struct stat st;
+	if (lstat(out->path, &st) == 0) {
+		if (!S_ISREG(st.st_mode)) {
+			fprintf(
+			    stderr, "%s is not a regular file\n", out->path);
+			return true;
+		}
+		if (access(out->path, W_OK) != 0) {
+			perror(out->path);
+			return true;
+		}
+		/* A sticky directory can forbid replacing a writable file. */
+		uid_t uid = geteuid();
+		if ((out->parent.st_mode & S_ISVTX) && uid != 0
+		    && uid != st.st_uid && uid != out->parent.st_uid) {
+			fprintf(stderr,
+			    "Cannot replace %s in sticky directory\n",
+			    out->path);
+			return true;
+		}
+		out->mode = st.st_mode & 0777;
+	} else if (errno == ENOENT) {
+		mode_t mask = umask(0);
+		umask(mask);
+		out->mode = 0666 & ~mask;
+	} else {
+		perror(out->path);
+		return true;
+	}
+	return false;
+}
+
+/* Keep each temporary in the destination directory for atomic rename. */
+static bool
+output_open(output_t *out) {
+	if (out->path == NULL) {
+		return false;
+	}
+	const char suffix[] = ".XXXXXX";
+	size_t     len = strlen(out->path);
+	char      *name = malloc(len + sizeof(suffix));
+	if (name == NULL) {
+		perror(out->path);
+		return true;
+	}
+	memcpy(name, out->path, len);
+	memcpy(name + len, suffix, sizeof(suffix));
+	int fd = mkstemp(name);
+	if (fd == -1) {
+		perror(out->path);
+		free(name);
+		return true;
+	}
+	out->temp = name;
+	out->file = fdopen(fd, "w");
+	if (out->file == NULL) {
+		perror(out->path);
+		close(fd);
+		return true;
+	}
+	return false;
+}
+
+static bool
+output_close(output_t *out) {
+	if (out->file == NULL) {
+		return false;
+	}
+	bool failed = ferror(out->file) != 0;
+	failed |= fchmod(fileno(out->file), out->mode) != 0;
+	failed |= fclose(out->file) != 0;
+	if (failed) {
+		fprintf(stderr, "Cannot finish writing %s\n", out->path);
+	}
+	return failed;
+}
+
+static bool
+output_finish(output_t *out, bool failed) {
+	if (out->temp != NULL) {
+		if (!failed && rename(out->temp, out->path) != 0) {
+			perror(out->path);
+			failed = true;
+		}
+		if (failed) {
+			unlink(out->temp);
+		}
+		free(out->temp);
+	}
+	return failed;
+}
+
+static int
+next_option(int argc, char **argv) {
+	static const struct option options[] = {
+	    {"config", required_argument, NULL, 'c'},
+	    {"override", required_argument, NULL, 'O'},
+	    {"shard-sets", required_argument, NULL, 'S'},
+	    {"hpa-slab-max-alloc", required_argument, NULL, 'L'},
+	    {"coverage", required_argument, NULL, 'C'},
+	    {"output", required_argument, NULL, 'o'},
+	    {"interval", required_argument, NULL, 'i'},
+	    {"nshards", required_argument, NULL, 'n'},
+	    {"help", no_argument, NULL, 'h'}, {NULL, 0, NULL, 0}};
+	return getopt_long(argc, argv, "o:i:n:h", options, NULL);
 }
 
 int
 main(int argc, char *argv[]) {
-	const char *trace_file = NULL;
-	const char *stats_output_file = NULL;
-	size_t      stats_interval = 100000; /* Default stats print interval */
-	/* Parse command line arguments */
-	for (int i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "-h") == 0
-		    || strcmp(argv[i], "--help") == 0) {
+	const char *config = NULL, *output = NULL, *coverage_file = NULL;
+	size_t      interval = 100000, remap = 0;
+	int         opt;
+	/* Load the baseline before any experiment overrides, in either order. */
+	while ((opt = next_option(argc, argv)) != -1) {
+		if (opt == 'h') {
 			print_usage(argv[0]);
 			return 0;
-		} else if (strcmp(argv[i], "-o") == 0
-		    || strcmp(argv[i], "--output") == 0) {
-			if (i + 1 >= argc) {
-				fprintf(stderr,
-				    "Error: %s requires an argument\n",
-				    argv[i]);
-				return 1;
-			}
-			stats_output_file = argv[++i];
-		} else if (strcmp(argv[i], "-s") == 0
-		    || strcmp(argv[i], "--sec") == 0) {
-			g_use_sec = true;
-		} else if (strcmp(argv[i], "-p") == 0
-		    || strcmp(argv[i], "--hpa-only") == 0) {
-			g_use_sec = false;
-		} else if (strcmp(argv[i], "-i") == 0
-		    || strcmp(argv[i], "--interval") == 0) {
-			if (i + 1 >= argc) {
-				fprintf(stderr,
-				    "Error: %s requires an argument\n",
-				    argv[i]);
-				return 1;
-			}
-			stats_interval = (size_t)atol(argv[++i]);
-		} else if (strcmp(argv[i], "-n") == 0
-		    || strcmp(argv[i], "--nshards") == 0) {
-			if (i + 1 >= argc) {
-				fprintf(stderr,
-				    "Error: %s requires an argument\n",
-				    argv[i]);
-				return 1;
-			}
-			g_nshards_override = atoi(argv[++i]);
-			if (g_nshards_override <= 0) {
-				fprintf(stderr,
-				    "Error: --nshards must be > 0 (got %d)\n",
-				    g_nshards_override);
-				return 1;
-			}
-		} else if (argv[i][0] != '-') {
-			trace_file = argv[i];
-		} else {
-			fprintf(stderr, "Unknown option: %s\n", argv[i]);
-			print_usage(argv[0]);
+		}
+		if (opt == '?') {
 			return 1;
 		}
+		if (opt == 'c') {
+			if (config != NULL) {
+				fprintf(stderr,
+				    "Specify only one service configuration\n");
+				return 1;
+			}
+			config = optarg;
+		}
 	}
-
-	if (!trace_file) {
-		fprintf(stderr, "Error: No trace file specified\n");
+	if (optind != argc - 1) {
 		print_usage(argv[0]);
 		return 1;
 	}
-
-	printf("Trace file: %s\n", trace_file);
-	printf("Mode: %s\n", g_use_sec ? "PA with SEC" : "HPA only");
-
-	/* Open stats output file */
-	if (stats_output_file) {
-		g_stats_output = fopen(stats_output_file, "w");
-		if (!g_stats_output) {
-			fprintf(stderr,
-			    "Failed to open stats output file: %s\n",
-			    stats_output_file);
-			return 1;
+	const char *path = argv[optind];
+	/* JET owns the global emap, but only the replay may boot shard sets. */
+#ifdef JEMALLOC_RETAIN
+	const bool retain = true;
+#else
+	const bool retain = false;
+#endif
+	if (mallctl("epoch", NULL, NULL, NULL, 0) != 0 || opt_hpa
+	    || background_thread_enabled() || timer_scale_get() != 1
+	    || opt_retain != retain
+	    || opt_lg_extent_max_active_fit
+	        != LG_EXTENT_MAX_ACTIVE_FIT_DEFAULT) {
+		fprintf(stderr,
+		    "Replay needs "
+#ifdef JEMALLOC_PREFIX
+		    JEMALLOC_CPREFIX
+#endif
+		    "MALLOC_CONF='hpa:false,background_thread:false,"
+		    "timer_scale:1,retain:%s,lg_extent_max_active_fit:%d'\n",
+		    retain ? "true" : "false",
+		    LG_EXTENT_MAX_ACTIVE_FIT_DEFAULT);
+		return 1;
+	}
+	pa_replay_t replay = {
+	    .cfg = pa_config_default(), .now = NSTIME_ZERO_INITIALIZER};
+	pa_config_t *cfg = &replay.cfg;
+	if (config != NULL && pa_config_load(cfg, config)) {
+		return 1;
+	}
+	optind = 1;
+	while ((opt = next_option(argc, argv)) != -1) {
+		switch (opt) {
+		case 'O':
+			if (pa_config_parse(cfg, optarg)) {
+				return 1;
+			}
+			break;
+		case 'S':
+			if (pa_config_set(
+			        cfg, "hpa_shard_sets_nshards", optarg)) {
+				return 1;
+			}
+			cfg->hpa = cfg->shard_sets = true;
+			break;
+		case 'L':
+			if (pa_config_set(cfg, "hpa_slab_max_alloc", optarg)) {
+				return 1;
+			}
+			break;
+		case 'C':
+			coverage_file = optarg;
+			break;
+		case 'o':
+			output = optarg;
+			break;
+		case 'i':
+			if (parse_count(optarg, &interval)) {
+				return 1;
+			}
+			break;
+		case 'n':
+			if (parse_count(optarg, &remap) || remap == 0
+			    || remap > MALLOCX_ARENA_LIMIT) {
+				fprintf(stderr, "Invalid arena count: %s\n",
+				    optarg);
+				return 1;
+			}
+			break;
 		}
-		printf("Stats output: %s\n", stats_output_file);
-
-		/* Write CSV header */
-		fprintf(g_stats_output,
-		    "operation_count,shard_id,alloc_count,dealloc_count,active_bytes,"
-		    "total_pageslabs,full_pageslabs_total,empty_pageslabs_total,hugified_pageslabs,"
-		    "full_pageslabs_non_huge,full_pageslabs_huge,"
-		    "empty_pageslabs_non_huge,empty_pageslabs_huge,"
-		    "dirty_bytes,nhugifies,nhugify_failures,ndehugifies,"
-		    "npurge_passes,npurges\n");
 	}
-
-	/* Load trace data and determine max number of arenas */
-	pa_event_t *events;
-	int         max_shard_id;
-	size_t      event_count = load_trace_file(
-            trace_file, &events, &max_shard_id);
-	if (event_count == 0) {
-		if (g_stats_output)
-			fclose(g_stats_output);
+	if (pa_config_validate(cfg)) {
 		return 1;
 	}
-
-	int num_shards = (g_nshards_override > 0) ? g_nshards_override
-	                                          : (max_shard_id + 1);
-	printf("Shards: %d (trace max=%d, override=%s)\n", num_shards,
-	    max_shard_id,
-	    g_nshards_override > 0 ? "yes" : "no");
-	if (num_shards > MAX_ARENAS) {
-		fprintf(stderr, "Error: Too many arenas required (%d > %d)\n",
-		    num_shards, MAX_ARENAS);
-		free(events);
-		if (g_stats_output)
-			fclose(g_stats_output);
+	output_t stats = {.path = output};
+	output_t coverage = {.path = coverage_file};
+	if (output_check(&stats) || output_check(&coverage)) {
 		return 1;
 	}
-
-	/* Allocate allocation tracking array */
-	g_alloc_records = malloc(event_count * sizeof(allocation_record_t));
-
-	if (!g_alloc_records) {
-		fprintf(
-		    stderr, "Failed to allocate allocation tracking array\n");
-		free(events);
-		if (g_stats_output) {
-			fclose(g_stats_output);
-		}
+	if (same_file(output, path) || same_file(coverage_file, path)
+	    || same_file(output, config) || same_file(coverage_file, config)
+	    || same_output(&stats, &coverage)) {
+		fprintf(stderr,
+		    "Inputs, statistics and coverage need separate files\n");
 		return 1;
 	}
-
-	/* Initialize PA infrastructure */
-	if (initialize_pa_infrastructure(num_shards)) {
-		fprintf(stderr, "Failed to initialize PA infrastructure\n");
-		free(events);
-		free(g_alloc_records);
-		if (g_stats_output) {
-			fclose(g_stats_output);
-		}
+	pa_trace_t *trace = &replay.trace;
+	if (pa_trace_open(trace, path, (unsigned)remap)) {
 		return 1;
 	}
-
-	/* Run simulation */
-	simulate_trace(num_shards, events, event_count, stats_interval);
-
-	/* Clean up remaining allocations */
-	cleanup_remaining_allocations(num_shards);
-
-	/* Cleanup PA infrastructure */
-	cleanup_pa_infrastructure(num_shards);
-
-	/* Cleanup */
-	free(g_alloc_records);
-	free(events);
-
-	if (g_stats_output) {
-		fclose(g_stats_output);
-		printf("Statistics written to: %s\n", stats_output_file);
+	if (remap != 0) {
+		cfg->narenas = 0;
 	}
-
-	return 0;
+	bool failed = true;
+	printf("Replaying %zu events across %u arenas\n", trace->count,
+	    trace->narenas);
+	pa_config_print(cfg, trace->narenas);
+	if (output_open(&stats) || output_open(&coverage)) {
+		goto done;
+	}
+	if (stats.file != NULL) {
+		pa_stats_header(stats.file);
+	}
+	failed = run_replay(&replay, stats.file, interval);
+	if (!failed && coverage.file != NULL) {
+		pa_stats_write_coverage(&replay.stats, coverage.file);
+	}
+done:
+	pa_trace_close(trace);
+	/* Validate both streams first. Each rename commits one file. */
+	failed |= output_close(&stats);
+	failed |= output_close(&coverage);
+	failed = output_finish(&stats, failed);
+	bool stats_published = !failed && stats.path != NULL;
+	failed = output_finish(&coverage, failed);
+	if (failed && stats_published) {
+		fprintf(stderr, "Updated %s but could not publish %s\n",
+		    stats.path, coverage.path);
+	}
+	return failed ? 1 : 0;
 }

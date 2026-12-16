@@ -1,425 +1,392 @@
-#include <iostream>
+#include <algorithm>
+#include <array>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
-#include <sstream>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_map>
-#include <cstdint>
-#include <cassert>
+#include <vector>
 
-/*
- * Page Allocator Data Preprocessor (C++ Version)
- *
- * This tool processes real allocation traces (collected via BPF)
- * and converts them into a format suitable for the PA simulator.
- *
- * Supported input formats:
- *   HPA: shard_ind_int,addr_int,nsecs_int,probe,size_int
- *   SEC: process_id,thread_id,thread_name,nsecs_int,_c4,sec_ptr_int,sec_shard_ptr_int,edata_ptr_int,size_int,is_frequent_reuse_int
- *
- * Output format (5 columns):
- *   shard_ind_int,operation_index,size_or_alloc_index,nsecs,is_frequent
- *   where:
- *   - shard_ind_int: shard index as integer
- *   - operation_index: 0=alloc, 1=dalloc
- *   - size_or_alloc_index: for alloc operations show bytes,
- *                          for dalloc operations show index of corresponding alloc
- *   - nsecs: nanonosec of some monotonic clock
- *   - is_frequent: 1 if frequent reuse allocation, 0 otherwise
- */
+enum class Op { Alloc, Dalloc, Expand, Shrink, Failed };
 
-enum class TraceFormat { HPA, SEC };
-
-struct TraceEvent {
-	int         shard_ind;
-	uintptr_t   addr;
-	uint64_t    nsecs;
-	std::string probe;
-	size_t      size;
-	bool        is_frequent;
-};
-
-struct AllocationRecord {
+struct Event {
+	unsigned  arena;
 	uintptr_t addr;
-	size_t    size;
-	int       shard_ind;
-	size_t    alloc_index;
 	uint64_t  nsecs;
+	Op        op;
+	size_t    size, usize;
+	bool      slab;
+	size_t    alignment;
+	bool      zero, guarded;
+	unsigned  pai;
+	uint32_t  tid;
+	size_t    line_number;
 };
 
-class AllocationTracker {
-      private:
-	std::unordered_map<uintptr_t, AllocationRecord> records_;
-
-      public:
-	void
-	add_allocation(uintptr_t addr, size_t size, int shard_ind,
-	    size_t alloc_index, uint64_t nsecs) {
-		records_[addr] = {addr, size, shard_ind, alloc_index, nsecs};
-	}
-
-	AllocationRecord *
-	find_allocation(uintptr_t addr) {
-		auto it = records_.find(addr);
-		return (it != records_.end()) ? &it->second : nullptr;
-	}
-
-	void
-	remove_allocation(uintptr_t addr) {
-		records_.erase(addr);
-	}
-
-	size_t
-	count() const {
-		return records_.size();
-	}
+struct Allocation {
+	size_t   index, size, usize;
+	unsigned arena, pai;
+	bool     slab, guarded;
 };
 
-class ArenaMapper {
-      private:
-	std::unordered_map<uintptr_t, int> sec_ptr_to_arena_;
-	int                                next_arena_index_;
+template <typename T>
+static T
+number(const std::string &text) {
+	size_t end;
+	if (text.empty() || text[0] < '0' || text[0] > '9') {
+		throw std::invalid_argument("Expected an unsigned integer");
+	}
+	auto n = std::stoull(text, &end);
+	if (end != text.size() || n > std::numeric_limits<T>::max()) {
+		throw std::invalid_argument("Invalid number: " + text);
+	}
+	return static_cast<T>(n);
+}
 
-      public:
-	ArenaMapper() : next_arena_index_(0) {}
+static Op
+operation(const std::string &probe) {
+	if (probe == "pa_alloc") {
+		return Op::Alloc;
+	}
+	if (probe == "pa_dalloc") {
+		return Op::Dalloc;
+	}
+	if (probe == "pa_expand") {
+		return Op::Expand;
+	}
+	if (probe == "pa_shrink") {
+		return Op::Shrink;
+	}
+	if (probe == "pa_alloc_err") {
+		return Op::Failed;
+	}
+	throw std::invalid_argument("Unexpected probe: " + probe);
+}
 
-	int
-	get_arena_index(uintptr_t sec_ptr) {
-		if (sec_ptr == 0) {
-			/* Should not be seeing null sec pointer anywhere. Use this as a sanity check.*/
-			return 0;
+static Event
+parse_event(const std::string &line) {
+	std::array<std::string, 12> fields;
+	unsigned                    n = 0;
+	size_t                      start = 0;
+	for (;;) {
+		if (n == fields.size()) {
+			throw std::invalid_argument("Extra fields");
 		}
-
-		auto it = sec_ptr_to_arena_.find(sec_ptr);
-		if (it != sec_ptr_to_arena_.end()) {
-			return it->second;
+		size_t comma = line.find(',', start);
+		fields[n++] = line.substr(start, comma - start);
+		if (comma == std::string::npos) {
+			break;
 		}
-
-		/* New sec_ptr, assign next available arena index */
-		int arena_index = next_arena_index_++;
-		sec_ptr_to_arena_[sec_ptr] = arena_index;
-		return arena_index;
+		start = comma + 1;
 	}
-
-	size_t
-	arena_count() const {
-		return sec_ptr_to_arena_.size();
+	if (n < fields.size()) {
+		throw std::invalid_argument("Missing fields");
 	}
-};
+	Event e{};
+	e.arena = number<unsigned>(fields[0]);
+	e.addr = number<uintptr_t>(fields[1]);
+	e.nsecs = number<uint64_t>(fields[2]);
+	e.op = operation(fields[3]);
+	e.size = number<size_t>(fields[4]);
+	e.slab = number<bool>(fields[6]);
+	e.alignment = number<size_t>(fields[7]);
+	e.zero = number<bool>(fields[8]);
+	e.guarded = number<bool>(fields[9]);
+	e.pai = number<unsigned>(fields[10]);
+	e.tid = number<uint32_t>(fields[11]);
 
-bool
-is_alloc_operation(const std::string &probe) {
-	return (probe == "hpa_alloc" || probe == "sec_alloc");
+	bool failed = e.op == Op::Failed;
+	if (e.size == 0 || failed != (e.addr == 0)
+	    || (failed ? e.pai != 2 : e.pai > 1)) {
+		throw std::invalid_argument("Invalid PA extent fields");
+	}
+	if (e.op == Op::Alloc || failed) {
+		e.usize = number<size_t>(fields[5]);
+		if (e.usize == 0 || e.usize > e.size || e.alignment == 0
+		    || (e.alignment & (e.alignment - 1)) != 0) {
+			throw std::invalid_argument("Invalid PA allocation");
+		}
+	} else if (!fields[5].empty() || e.alignment != 0
+	    || (e.op != Op::Expand && e.zero)
+	    || (e.op != Op::Dalloc && (e.slab || e.guarded))) {
+		throw std::invalid_argument("Invalid PA free or resize");
+	}
+	return e;
 }
 
-bool
-is_dalloc_operation(const std::string &probe) {
-	return (probe == "hpa_dalloc" || probe == "sec_dalloc");
-}
+static void
+process(std::ifstream &input, FILE *output, size_t &line_number) {
+	fputs(
+	    "shard_ind,operation,size_or_alloc_index,nsecs,is_frequent,"
+	    "usize,resize_size,alignment,zero,guarded,pai,tid\n",
+	    output);
 
-bool
-parse_hpa_line(const std::string &line, TraceEvent &event) {
-	std::istringstream ss(line);
-	std::string        token;
+	std::unordered_map<uintptr_t, Allocation> live;
+	size_t allocations = 0, failed = 0, unmatched_frees = 0,
+	       unmatched_resizes = 0;
+	auto emit = [&](Event e) {
+		line_number = e.line_number;
+		unsigned op;
+		size_t   value;
+		if (e.op == Op::Alloc) {
+			Allocation a{allocations++, e.size, e.usize, e.arena,
+			    e.pai, e.slab, e.guarded};
+			if (!live.emplace(e.addr, a).second) {
+				throw std::invalid_argument(
+				    "Duplicate live allocation");
+			}
+			op = 0;
+			value = e.size;
+		} else {
+			auto it = live.find(e.addr);
+			if (it == live.end()) {
+				/* The allocation can predate capture. */
+				if (e.op == Op::Dalloc) {
+					unmatched_frees++;
+				} else {
+					unmatched_resizes++;
+				}
+				return;
+			}
+			Allocation &a = it->second;
+			if (a.arena != e.arena || a.pai != e.pai
+			    || a.guarded != e.guarded || a.slab != e.slab) {
+				throw std::invalid_argument(
+				    "Extent metadata mismatch");
+			}
+			value = a.index;
+			if (e.op == Op::Dalloc) {
+				if (a.size != e.size) {
+					throw std::invalid_argument(
+					    "Free size mismatch");
+				}
+				e.usize = a.usize;
+				op = 1;
+				live.erase(it);
+			} else {
+				size_t pad = a.size - a.usize;
+				if (e.size <= pad
+				    || (e.op == Op::Expand
+				            ? e.size <= a.size
+				            : e.size >= a.size)) {
+					throw std::invalid_argument(
+					    "Invalid resize size");
+				}
+				a.size = e.size;
+				a.usize = e.usize = e.size - pad;
+				op = 2;
+			}
+		}
+		fprintf(output,
+		    "%u,%u,%zu,%" PRIu64 ",%d,%zu,%zu,%zu,%d,%d,%u,%" PRIu32
+		    "\n",
+		    e.arena, op, value, e.nsecs, e.slab, e.usize,
+		    op == 2 ? e.size : 0, e.alignment, e.zero, e.guarded, e.pai,
+		    e.tid);
+	};
 
-	/* Parse shard_ind_int */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	event.shard_ind = std::stoi(token);
+	std::vector<Event> batch;
 
-	/* Parse addr_int */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	event.addr = std::stoull(token);
+	auto is_resize = [](const Event &e) {
+		return e.op == Op::Expand || e.op == Op::Shrink;
+	};
 
-	/* Parse nsecs_int */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	event.nsecs = std::stoull(token);
+	/*
+	 * Per-CPU delivery can put reuse ahead of a free at the same timestamp.
+	 * Emit the first eligible event, then retry the remaining records in
+	 * file order. Leave ambiguous sequences with multiple frees or with
+	 * both reuse and multiple resizes in file order.
+	 */
+	auto flush = [&]() {
+		auto first = batch.begin();
+		auto end = batch.end();
+		bool has_resizes = batch.size() > 1
+		    && std::any_of(first, end, is_resize);
+		auto ready = [&](const Event &e) {
+			auto a = live.find(e.addr);
+			if (e.op == Op::Alloc) {
+				return a == live.end();
+			}
+			if (!has_resizes || a == live.end()) {
+				/* Don't pair an unmatched free with later reuse. */
+				return e.op == Op::Dalloc;
+			}
+			auto   release = end;
+			bool   reuse = false;
+			size_t resizes = 0;
+			bool   same_direction = true, closer = false;
+			for (auto it = first; it != end; ++it) {
+				if (it->addr != e.addr) {
+					continue;
+				}
+				if (it->op == Op::Dalloc) {
+					if (release != end) {
+						return true;
+					}
+					release = it;
+				} else if (it->op == Op::Alloc) {
+					reuse = true;
+				} else {
+					++resizes;
+					same_direction &= it->op == e.op;
+					closer |= e.op == Op::Expand
+					    ? it->size < e.size
+					    : it->size > e.size;
+				}
+			}
+			/*
+			 * Consecutive grows or shrinks of a single allocation
+			 * must visit the nearest size first.
+			 */
+			if (!reuse && same_direction && closer) {
+				return false;
+			}
+			if (release == end || resizes == 0
+			    || (reuse && resizes > 1)) {
+				return true;
+			}
+			/*
+			 * Finish resizes before freeing. With reuse and one
+			 * resize, a free matching the live size must come first.
+			 */
+			bool free_first = reuse
+			    && release->size == a->second.size;
+			return free_first ? e.op == Op::Dalloc : is_resize(e);
+		};
+		while (end - first > 1) {
+			auto it = std::find_if(first, end, ready);
+			if (it == end) {
+				break;
+			}
+			std::rotate(first, it, it + 1);
+			emit(*first++);
+		}
+		/* Singletons and unresolved ties use the normal error checks. */
+		for (; first != end; ++first) {
+			emit(*first);
+		}
+		batch.clear();
+	};
 
-	/* Parse probe */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	event.probe = token;
-
-	/* Parse size_int */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	event.size = std::stoull(token);
-
-	/* HPA format doesn't have is_frequent field, set default */
-	event.is_frequent = true;
-
-	return false;
-}
-
-bool
-parse_sec_line(
-    const std::string &line, TraceEvent &event, ArenaMapper &arena_mapper) {
-	std::istringstream ss(line);
-	std::string        token;
-
-	/* Skip process_id */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-
-	/* Skip thread_id */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-
-	/* Skip thread_name */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-
-	/* Parse nsecs_int */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	event.nsecs = std::stoull(token);
-
-	/* Parse operation */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-
-	event.probe = token;
-
-	/* Parse sec_ptr_int (used for arena mapping) */
-	uintptr_t sec_ptr = 0;
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	if (!token.empty()) {
-		sec_ptr = std::stoull(token);
-	}
-
-	/* Map sec_ptr to arena index */
-	event.shard_ind = arena_mapper.get_arena_index(sec_ptr);
-
-	/* Skip sec_shard_ptr_int */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-
-	/* Parse edata_ptr_int (used as the address) */
-	if (!std::getline(ss, token, ',')) {
-		return true;
-	}
-	if (!token.empty()) {
-		event.addr = std::stoull(token);
-	} else {
-		event.addr = 0;
-	}
-
-	/* Parse size_int */
-	if (!std::getline(ss, token, ',')
-	    && !is_dalloc_operation(event.probe)) {
-		/* SEC format may not always have size for dalloc */
-		return true;
-	}
-	if (!token.empty()) {
-		event.size = std::stoull(token);
-	} else {
-		/* When no size given, this is a dalloc, size won't be used. */
-		event.size = 0;
-	}
-
-	/* Parse is_frequent_reuse_int */
-	if (!std::getline(ss, token, ',')
-	    && !is_dalloc_operation(event.probe)) {
-		return true;
-	}
-	if (!token.empty()) {
-		event.is_frequent = (std::stoi(token) != 0);
-	} else {
-		/*
-		 * When no is_frequent_reuse_int given, this is a dalloc,
-		 * is_frequent won't be used.
-		 */
-		event.is_frequent = false;
-	}
-
-	return false;
-}
-
-void
-write_output_header(std::ofstream &output) {
-	output << "shard_ind,operation,size_or_alloc_index,nsecs,is_frequent\n";
-}
-
-void
-write_output_event(std::ofstream &output, int shard_ind, int operation,
-    size_t value, uint64_t nsecs, bool is_frequent) {
-	output << shard_ind << "," << operation << "," << value << "," << nsecs
-	       << "," << (is_frequent ? 1 : 0) << "\n";
-}
-
-size_t
-process_trace_file(const std::string &input_filename,
-    const std::string &output_filename, TraceFormat format) {
-	std::ifstream input(input_filename);
-	if (!input.is_open()) {
-		std::cerr << "Failed to open input file: " << input_filename
-		          << std::endl;
-		return 0;
-	}
-
-	std::ofstream output(output_filename);
-	if (!output.is_open()) {
-		std::cerr << "Failed to open output file: " << output_filename
-		          << std::endl;
-		return 0;
-	}
-
-	AllocationTracker tracker;
-	ArenaMapper       arena_mapper; /* For SEC format arena mapping */
-
+	size_t      input_line = line_number;
+	uint64_t    previous = 0;
 	std::string line;
-	size_t      line_count = 0;
-	size_t      output_count = 0;
-	size_t      alloc_sequence = 0; /* Sequential index for allocations */
-	size_t      unmatched_frees = 0;
-
-	write_output_header(output);
-	std::cout << "Reading from: " << input_filename << std::endl;
-
-	/* Skip header line */
-	if (!std::getline(input, line)) {
-		std::cerr << "Error: Empty input file" << std::endl;
-		return 0;
-	}
-
 	while (std::getline(input, line)) {
-		line_count++;
-
-		/* Skip empty lines */
+		line_number = ++input_line;
+		if (!line.empty() && line.back() == '\r') {
+			line.pop_back();
+		}
 		if (line.empty()) {
 			continue;
 		}
-
-		TraceEvent event;
-		bool       parse_error = false;
-
-		if (format == TraceFormat::HPA) {
-			parse_error = parse_hpa_line(line, event);
-		} else if (format == TraceFormat::SEC) {
-			parse_error = parse_sec_line(line, event, arena_mapper);
+		Event e = parse_event(line);
+		if (e.nsecs < previous) {
+			throw std::invalid_argument(
+			    "Sort records by timestamp first");
 		}
-
-		if (parse_error) {
+		if (e.nsecs != previous) {
+			flush();
+			line_number = input_line;
+		}
+		previous = e.nsecs;
+		if (e.op == Op::Failed) {
+			failed++;
 			continue;
 		}
-
-		if (is_alloc_operation(event.probe)) {
-			/* This is an allocation */
-			write_output_event(output, event.shard_ind, 0,
-			    event.size, event.nsecs, event.is_frequent);
-
-			/* Track this allocation with the current sequence number */
-			tracker.add_allocation(event.addr, event.size,
-			    event.shard_ind, alloc_sequence, event.nsecs);
-			alloc_sequence++;
-		} else if (is_dalloc_operation(event.probe)) {
-			/* This is a deallocation. Ignore dalloc without a corresponding alloc. */
-			AllocationRecord *record = tracker.find_allocation(
-			    event.addr);
-
-			if (record) {
-				/* Validate timing: deallocation should happen after allocation */
-				assert(event.nsecs >= record->nsecs);
-				/* Found matching allocation with valid timing */
-				write_output_event(output, event.shard_ind, 1,
-				    record->alloc_index, event.nsecs,
-				    event.is_frequent);
-				tracker.remove_allocation(event.addr);
-				output_count++; /* Count this deallocation */
-			} else {
-				unmatched_frees++;
-			}
-		} else {
-			std::cerr << "Unknown operation: " << event.probe
-			          << std::endl;
-		}
+		e.line_number = line_number;
+		batch.push_back(e);
 	}
-
-	std::cout << "Processed " << line_count << " lines" << std::endl;
-	std::cout << "Unmatched frees: " << unmatched_frees << std::endl;
-	std::cout << "Extracted " << output_count << " alloc/dalloc pairs"
-	          << std::endl;
-	std::cout << "Results written to: " << output_filename << std::endl;
-
-	return output_count;
-}
-
-TraceFormat
-parse_format(const std::string &format_str) {
-	if (format_str == "hpa") {
-		return TraceFormat::HPA;
-	} else if (format_str == "sec") {
-		return TraceFormat::SEC;
-	} else {
-		throw std::invalid_argument(
-		    "Unknown format: " + format_str + ". Use 'hpa' or 'sec'");
+	flush();
+	if (input.bad() || ferror(output)) {
+		throw std::runtime_error("Trace input/output failure");
 	}
+	if (allocations == 0) {
+		throw std::invalid_argument("No allocations to replay");
+	}
+	std::cout << "Unmatched frees: " << unmatched_frees
+	          << "\nUnmatched resizes: " << unmatched_resizes
+	          << "\nFailed PA allocations: " << failed << "\nExtracted "
+	          << allocations - live.size() << " alloc/dalloc pairs\n";
 }
 
 int
 main(int argc, char *argv[]) {
-	if (argc < 4 || argc > 5) {
-		std::cerr << "Usage: " << argv[0]
-		          << " <format> <input_csv_file> <output_file>"
-		          << std::endl;
-		std::cerr << std::endl;
-		std::cerr << "Arguments:" << std::endl;
-		std::cerr << "  format          - Input format: 'hpa' or 'sec'"
-		          << std::endl;
-		std::cerr
-		    << "                    hpa: shard_ind_int,addr_int,nsecs_int,probe,size_int"
-		    << std::endl;
-		std::cerr
-		    << "                    sec: process_id,thread_id,thread_name,nsecs_int,_c4,sec_ptr_int,sec_shard_ptr_int,edata_ptr_int,size_int,is_frequent_reuse_int"
-		    << std::endl;
-		std::cerr << "  input_csv_file  - Input CSV trace file"
-		          << std::endl;
-		std::cerr
-		    << "  output_file     - Output file for simulator with format:"
-		    << std::endl;
-		std::cerr
-		    << "                    shard_ind,operation,size_or_alloc_index,nsecs,is_frequent"
-		    << std::endl;
-		std::cerr << std::endl;
-		std::cerr << "Output format:" << std::endl;
-		std::cerr << "  - operation: 0=alloc, 1=dalloc" << std::endl;
-		std::cerr
-		    << "  - size_or_alloc_index: bytes for alloc, alloc index for dalloc"
-		    << std::endl;
+	if (argc != 3) {
+		std::cerr << "Usage: " << argv[0] << " input.csv replay.csv\n";
 		return 1;
 	}
 
+	size_t      line_number = 1;
+	std::string temporary;
+	FILE       *output = nullptr;
 	try {
-		TraceFormat format = parse_format(argv[1]);
-		std::string input_file = argv[2];
-		std::string output_file = argv[3];
-
-		size_t events_generated = process_trace_file(
-		    input_file, output_file, format);
-
-		if (events_generated == 0) {
-			std::cerr
-			    << "No events generated. Check input file format and filtering criteria."
-			    << std::endl;
-			return 1;
+		std::ifstream input(argv[1]);
+		std::string   header;
+		if (!std::getline(input, header)) {
+			throw std::runtime_error("Cannot read trace header");
+		}
+		if (!header.empty() && header.back() == '\r') {
+			header.pop_back();
+		}
+		if (header != "arena_ind,addr,nsecs,probe,size,usize,is_frequent,"
+		              "alignment,zero,guarded,pai,tid") {
+			throw std::invalid_argument(
+			    "Unexpected PA trace header");
+		}
+		struct stat src, dst;
+		mode_t      mode;
+		if (stat(argv[2], &dst) == 0) {
+			if (!S_ISREG(dst.st_mode)
+			    || (stat(argv[1], &src) == 0
+			        && src.st_dev == dst.st_dev
+			        && src.st_ino == dst.st_ino)) {
+				throw std::invalid_argument(
+				    "Replay output must be a separate regular file");
+			}
+			mode = dst.st_mode & 0777;
+		} else {
+			mode_t mask = umask(0);
+			umask(mask);
+			mode = 0666 & ~mask;
+		}
+		/* Publish only complete traces, even on a late metadata error. */
+		std::string pattern = std::string(argv[2]) + ".XXXXXX";
+		int         fd = mkstemp(&pattern[0]);
+		if (fd == -1) {
+			throw std::runtime_error("Cannot create replay file");
+		}
+		temporary.swap(pattern);
+		output = fdopen(fd, "w");
+		if (output == nullptr) {
+			close(fd);
+			throw std::runtime_error("Cannot open replay file");
+		}
+		process(input, output, line_number);
+		if (fchmod(fd, mode) != 0) {
+			throw std::runtime_error(
+			    "Cannot set replay permissions");
+		}
+		int error = fclose(output);
+		output = nullptr;
+		if (error != 0 || rename(temporary.c_str(), argv[2]) != 0) {
+			throw std::runtime_error("Cannot write replay file");
 		}
 		return 0;
 	} catch (const std::exception &e) {
-		std::cerr << "Error: " << e.what() << std::endl;
+		if (output != nullptr) {
+			fclose(output);
+		}
+		if (!temporary.empty()) {
+			remove(temporary.c_str());
+		}
+		std::cerr << argv[1] << ':' << line_number << ": " << e.what()
+		          << '\n';
 		return 1;
 	}
 }
