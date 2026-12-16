@@ -130,16 +130,19 @@ TEST_BEGIN(test_failed_coalesce_releases_neighbor) {
 
 	bool     deferred_work_generated = false;
 	size_t   unit = SC_LARGE_MINCLASS;
-	size_t   alloc_size = 4 * unit;
+	size_t   alloc_size = 4 * unit + sz_large_pad;
+	size_t   shrink_size = unit + sz_large_pad;
 	edata_t *edata = pa_alloc(TSDN_NULL, &test_data->shard, alloc_size,
-	    /* usize */ alloc_size, PAGE,
+	    /* usize */ 4 * unit, PAGE,
 	    /* slab */ false, /* zero */ false,
 	    /* guarded */ false, &deferred_work_generated);
 	expect_ptr_not_null(edata, "Unexpected pa_alloc() failure");
 
-	void *tail_addr = (void *)((uintptr_t)edata_base_get(edata) + unit);
-	expect_false(pa_shrink(TSDN_NULL, &test_data->shard, edata, alloc_size,
-	                 unit, sz_size2index(unit), &deferred_work_generated),
+	void *tail_addr = (void *)((uintptr_t)edata_base_get(edata)
+	    + shrink_size);
+	expect_false(
+	    pa_shrink(TSDN_NULL, &test_data->shard, edata, alloc_size,
+	        shrink_size, sz_size2index(unit), &deferred_work_generated),
 	    "Unexpected pa_shrink() failure");
 
 	edata_t *tail = emap_edata_lookup(

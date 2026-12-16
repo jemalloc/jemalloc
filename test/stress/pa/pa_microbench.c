@@ -456,10 +456,10 @@ simulate_trace(
 			        ->is_frequent; /* Use frequent_reuse for slab */
 			bool deferred_work_generated = false;
 
-			/* Allocate using PA allocator */
+			/* Without usize, use a class independent of padding. */
 			edata_t *edata = pa_alloc(tsdn,
 			    &g_shard_infra[shard_ind].pa_shard, size,
-			    size /* usize */, PAGE /* alignment */, slab,
+			    PAGE /* usize */, PAGE /* alignment */, slab,
 			    false /* zero */, false /* guarded */,
 			    &deferred_work_generated);
 

@@ -116,6 +116,10 @@
 	JE_SDT_OPERANDS_5(_1, _2, _3, _4, _5), JE_SDT_ARG(6, _6)
 #define JE_SDT_OPERANDS_7(_1, _2, _3, _4, _5, _6, _7)		\
 	JE_SDT_OPERANDS_6(_1, _2, _3, _4, _5, _6), JE_SDT_ARG(7, _7)
+#define JE_SDT_OPERANDS_8(_1, _2, _3, _4, _5, _6, _7, _8)       \
+	JE_SDT_OPERANDS_7(_1, _2, _3, _4, _5, _6, _7), JE_SDT_ARG(8, _8)
+#define JE_SDT_OPERANDS_9(_1, _2, _3, _4, _5, _6, _7, _8, _9)   \
+	JE_SDT_OPERANDS_8(_1, _2, _3, _4, _5, _6, _7, _8), JE_SDT_ARG(9, _9)
 
 /* Templates to reference the arguments from operands. */
 #define JE_SDT_ARGFMT(num)        %n[JE_SDT_S##num]@%[JE_SDT_A##num]
@@ -127,6 +131,8 @@
 #define JE_SDT_ARG_TEMPLATE_5    JE_SDT_ARG_TEMPLATE_4 JE_SDT_ARGFMT(5)
 #define JE_SDT_ARG_TEMPLATE_6    JE_SDT_ARG_TEMPLATE_5 JE_SDT_ARGFMT(6)
 #define JE_SDT_ARG_TEMPLATE_7    JE_SDT_ARG_TEMPLATE_6 JE_SDT_ARGFMT(7)
+#define JE_SDT_ARG_TEMPLATE_8    JE_SDT_ARG_TEMPLATE_7 JE_SDT_ARGFMT(8)
+#define JE_SDT_ARG_TEMPLATE_9    JE_SDT_ARG_TEMPLATE_8 JE_SDT_ARGFMT(9)
 
 #define JE_SDT_PROBE(							\
 	provider, name, n, arglist)					\

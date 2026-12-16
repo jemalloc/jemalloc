@@ -201,8 +201,6 @@ prof_malloc_sample_object(
 	    tsd, edata, tctx, size, unbiased_bytes, shifted_unbiased_cnt);
 
 	malloc_mutex_lock(tsd_tsdn(tsd), tctx->tdata->lock);
-	uint64_t weighted_size = prof_sample_weighted_size(
-	    size, usize, unbiased_bytes);
 	tctx->cnts.curobjs++;
 	tctx->cnts.curobjs_shifted_unbiased += shifted_unbiased_cnt;
 	tctx->cnts.curbytes += usize;
@@ -225,7 +223,8 @@ prof_malloc_sample_object(
 		prof_stats_inc(tsd, szind, size);
 	}
 
-	JE_USDT(otel_memory, alloc, 3, ptr, (uint64_t)size, weighted_size);
+	JE_USDT(otel_memory, alloc, 3, ptr, (uint64_t)size,
+	    prof_sample_weighted_size(size, usize, unbiased_bytes));
 
 	/* Sample hook. */
 	prof_sample_hook_t prof_sample_hook = prof_sample_hook_get();
