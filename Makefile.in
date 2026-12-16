@@ -453,11 +453,12 @@ TESTS_STRESS_CPP_OBJS := $(TESTS_STRESS_CPP:$(srcroot)%.cpp=$(objroot)%.$(O))
 TESTS_OBJS := $(TESTS_UNIT_OBJS) $(TESTS_INTEGRATION_OBJS) $(TESTS_ANALYZE_OBJS) \
 	$(TESTS_STRESS_OBJS)
 TESTS_CPP_OBJS := $(TESTS_INTEGRATION_CPP_OBJS) $(TESTS_STRESS_CPP_OBJS)
+TESTS_PA_OBJS := $(objroot)test/stress/pa/pa_microbench.$(O) $(objroot)test/stress/pa/pa_data_preprocessor.$(O)
 
 .PHONY: all dist build_doc_html build_doc_man build_doc
 .PHONY: install_bin install_include install_lib
 .PHONY: install_doc_html install_doc_man install_doc install
-.PHONY: tests check clean distclean relclean
+.PHONY: tests tests_pa check clean distclean relclean
 
 .SECONDARY : $(PRIVATE_NAMESPACE_GEN_HDRS) $(TESTS_OBJS) $(TESTS_CPP_OBJS)
 
@@ -511,6 +512,7 @@ ifdef CC_MM
 -include $(C_TESTLIB_OBJS:%.$(O)=%.d)
 -include $(TESTS_OBJS:%.$(O)=%.d)
 -include $(TESTS_CPP_OBJS:%.$(O)=%.d)
+-include $(TESTS_PA_OBJS:%.$(O)=%.d)
 endif
 
 $(C_SYM_OBJS): $(objroot)src/%.sym.$(O): $(srcroot)src/%.c
@@ -662,6 +664,8 @@ $(objroot)test/stress/pa/pa_microbench$(EXE): $(objroot)test/stress/pa/pa_microb
 	@mkdir -p $(@D)
 	$(CC) $(LDTARGET) $(filter %.$(O),$^) $(call RPATH,$(objroot)lib) $(LDFLAGS) $(filter-out -lm,$(LIBS)) $(LM) $(EXTRA_LDFLAGS)
 
+$(objroot)test/stress/pa/pa_microbench.$(O): $(srcroot)test/stress/pa/pa_config.h $(HEADERS) $(objroot)include/jemalloc/internal/private_namespace_jet.h
+
 $(objroot)test/stress/pa/%.$(O): $(srcroot)test/stress/pa/%.c
 	@mkdir -p $(@D)
 	$(CC) $(INTERNAL_CPPFLAGS) $(CFLAGS) -c $(CPPFLAGS) -DJEMALLOC_STRESS_TEST -I$(objroot)test/include -I$(srcroot)test/include $(CTARGET) $<
@@ -805,7 +809,7 @@ tests_unit: $(TESTS_UNIT:$(srcroot)%.c=$(objroot)%$(EXE))
 tests_integration: $(TESTS_INTEGRATION:$(srcroot)%.c=$(objroot)%$(EXE)) $(TESTS_INTEGRATION_CPP:$(srcroot)%.cpp=$(objroot)%$(EXE))
 tests_analyze: $(TESTS_ANALYZE:$(srcroot)%.c=$(objroot)%$(EXE))
 tests_stress: $(TESTS_STRESS:$(srcroot)%.c=$(objroot)%$(EXE)) $(TESTS_STRESS_CPP:$(srcroot)%.cpp=$(objroot)%$(EXE))
-tests_pa: $(objroot)test/stress/pa/pa_data_preprocessor$(EXE) $(objroot)test/stress/pa/pa_microbench$(EXE)
+tests_pa: $(TESTS_PA_OBJS:%.$(O)=%$(EXE))
 tests: tests_unit tests_integration tests_analyze tests_stress
 
 check_unit_dir:
@@ -842,6 +846,7 @@ stress: tests_stress stress_dir
 check: check_unit check_integration check_integration_decay check_integration_prof
 
 clean:
+	rm -f $(TESTS_PA_OBJS) $(TESTS_PA_OBJS:%.$(O)=%$(EXE)) $(TESTS_PA_OBJS:%.$(O)=%.d)
 	rm -f $(PRIVATE_NAMESPACE_HDRS)
 	rm -f $(PRIVATE_NAMESPACE_GEN_HDRS)
 	rm -f $(C_SYM_OBJS)

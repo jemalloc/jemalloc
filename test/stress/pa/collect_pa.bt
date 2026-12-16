@@ -1,0 +1,45 @@
+#!/usr/bin/env bpftrace
+/*
+ * The operation probes carry the allocator's private namespace, except
+ * pa_alloc_err. Match the separator to exclude legacy hpa_* probes.
+ * Argument 7 packs slab, zero and guarded in bits 0, 1 and 2.
+ */
+
+BEGIN {
+	printf("arena_ind,addr,nsecs,probe,size,usize,is_frequent,alignment,zero,guarded,pai,tid\n");
+}
+
+usdt:$1:jemalloc:*_pa_alloc {
+	printf("%u,%llu,%llu,pa_alloc,%llu,%llu,%u,%llu,%u,%u,%u,%u\n",
+	    (uint32)arg0, (uint64)arg1, nsecs, (uint64)arg2, (uint64)arg5,
+	    (uint32)(arg7 & 1), (uint64)arg6, (uint32)((arg7 >> 1) & 1),
+	    (uint32)((arg7 >> 2) & 1), (uint32)arg8, (uint32)tid);
+}
+
+usdt:$1:jemalloc:*_pa_dalloc {
+	printf("%u,%llu,%llu,pa_dalloc,%llu,%llu,%u,%llu,%u,%u,%u,%u\n",
+	    (uint32)arg0, (uint64)arg1, nsecs, (uint64)arg2, (uint64)arg5,
+	    (uint32)(arg7 & 1), (uint64)arg6, (uint32)((arg7 >> 1) & 1),
+	    (uint32)((arg7 >> 2) & 1), (uint32)arg8, (uint32)tid);
+}
+
+usdt:$1:jemalloc:pa_alloc_err {
+	printf("%u,%llu,%llu,pa_alloc_err,%llu,%llu,%u,%llu,%u,%u,%u,%u\n",
+	    (uint32)arg0, (uint64)arg1, nsecs, (uint64)arg2, (uint64)arg5,
+	    (uint32)(arg7 & 1), (uint64)arg6, (uint32)((arg7 >> 1) & 1),
+	    (uint32)((arg7 >> 2) & 1), (uint32)arg8, (uint32)tid);
+}
+
+usdt:$1:jemalloc:*_pa_expand {
+	printf("%u,%llu,%llu,pa_expand,%llu,%llu,%u,%llu,%u,%u,%u,%u\n",
+	    (uint32)arg0, (uint64)arg1, nsecs, (uint64)arg2, (uint64)arg5,
+	    (uint32)(arg7 & 1), (uint64)arg6, (uint32)((arg7 >> 1) & 1),
+	    (uint32)((arg7 >> 2) & 1), (uint32)arg8, (uint32)tid);
+}
+
+usdt:$1:jemalloc:*_pa_shrink {
+	printf("%u,%llu,%llu,pa_shrink,%llu,%llu,%u,%llu,%u,%u,%u,%u\n",
+	    (uint32)arg0, (uint64)arg1, nsecs, (uint64)arg2, (uint64)arg5,
+	    (uint32)(arg7 & 1), (uint64)arg6, (uint32)((arg7 >> 1) & 1),
+	    (uint32)((arg7 >> 2) & 1), (uint32)arg8, (uint32)tid);
+}
