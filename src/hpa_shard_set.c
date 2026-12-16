@@ -23,6 +23,50 @@ hpa_shard_sets_usize_max(size_t slab_max_alloc) {
 	return slab_max_alloc - sz_large_pad;
 }
 
+/* Dynamic auto-sizing defaults: 4 size bands, conservative contention policy. */
+#define HPA_SHARD_SET_AUTO_NBANDS        4
+#define HPA_SHARD_SET_RESIZE_INTERVAL_MS 10000
+#define HPA_SHARD_SET_RESIZE_MIN_OPS     1000
+#define HPA_SHARD_SET_GROW_PCT           60
+#define HPA_SHARD_SET_GROW_STREAK        3
+#define HPA_SHARD_SET_SHRINK_PCT         10
+#define HPA_SHARD_SET_SHRINK_STREAK      6
+#define HPA_SHARD_SET_SHRINK_STREAK_MAX  360
+
+static inline uint64_t
+hpa_shard_set_resize_interval_ms(void) {
+	return timer_scale_apply(HPA_SHARD_SET_RESIZE_INTERVAL_MS);
+}
+
+static inline uint64_t
+hpa_shard_set_deferred_work_ns(uint64_t time_ms) {
+	const uint64_t ns_per_ms = KQU(1000000);
+	return time_ms > (DEFERRED_WORK_MAX - 1) / ns_per_ms
+	    ? DEFERRED_WORK_MAX
+	    : time_ms * ns_per_ms;
+}
+
+void
+hpa_shard_sets_config_resolve(hpa_shard_sets_config_t *config,
+    unsigned narenas, size_t slab_max_alloc) {
+	if (config->mode != hpa_shard_sets_mode_auto) {
+		return;
+	}
+	memset(config->nshards, 0, sizeof(config->nshards));
+	unsigned cap = narenas > 0 ? narenas : 1;
+	if (cap > HPA_MAX_SHARDS_PER_SET) {
+		cap = HPA_MAX_SHARDS_PER_SET;
+	}
+	config->nshards[0] = cap;
+	for (unsigned band = 1;
+	     band < HPA_SHARD_SET_AUTO_NBANDS && band < HPA_SHARD_SET_NBANDS;
+	     band++) {
+		if (hpa_shard_set_band_max[band - 1] < slab_max_alloc) {
+			config->nshards[band] = cap;
+		}
+	}
+}
+
 /*
  * Returns true if the configuration cannot be used, without printing; the
  * caller decides how to report it.
@@ -30,6 +74,9 @@ hpa_shard_sets_usize_max(size_t slab_max_alloc) {
 bool
 hpa_shard_sets_config_validate(
     const hpa_shard_sets_config_t *config, size_t slab_max_alloc) {
+	if (!hpa_shard_sets_config_enabled(config)) {
+		return true;
+	}
 	/* The first band has no band below it to join. */
 	if (config->nshards[0] == 0) {
 		return true;
@@ -73,10 +120,19 @@ hpa_shard_sets_lookup(hpa_shard_sets_t *sets, size_t usize) {
  */
 static bool
 hpa_shard_set_init(tsdn_t *tsdn, hpa_shard_set_t *shard_set,
-    hpa_shard_sets_t *sets, unsigned nshards, const hpa_shard_opts_t *opts,
-    const sec_opts_t *sec_opts) {
+    hpa_shard_sets_t *sets, unsigned nshards, bool dynamic,
+    const hpa_shard_opts_t *opts, const sec_opts_t *sec_opts) {
 	shard_set->sets = sets;
 	shard_set->nshards = nshards;
+	shard_set->resize.enabled = dynamic;
+	atomic_store_u(&shard_set->resize.active_nshards,
+	    dynamic ? 1 : nshards, ATOMIC_RELAXED);
+	shard_set->resize.route = NULL;
+	nstime_init_zero(&shard_set->resize.last_check);
+	shard_set->resize.grow_streak = 0;
+	shard_set->resize.shrink_streak = 0;
+	shard_set->resize.shrink_required_streak = HPA_SHARD_SET_SHRINK_STREAK;
+	shard_set->resize.ticks_since_shrink = UINT_MAX;
 	shard_set->opts = *opts;
 	shard_set->sec_opts = *sec_opts;
 	shard_set->shards = (atomic_p_t *)base_alloc(
@@ -86,6 +142,17 @@ hpa_shard_set_init(tsdn_t *tsdn, hpa_shard_set_t *shard_set,
 	}
 	for (unsigned i = 0; i < nshards; i++) {
 		atomic_store_p(&shard_set->shards[i], NULL, ATOMIC_RELAXED);
+	}
+	if (dynamic) {
+		shard_set->resize.route = (atomic_u_t *)base_alloc(
+		    tsdn, sets->base, nshards * sizeof(atomic_u_t), CACHELINE);
+		if (shard_set->resize.route == NULL) {
+			return true;
+		}
+		for (unsigned i = 0; i < nshards; i++) {
+			atomic_store_u(
+			    &shard_set->resize.route[i], i, ATOMIC_RELAXED);
+		}
 	}
 	return malloc_mutex_init(&shard_set->init_mtx, "hpa_shard_set_init",
 	    WITNESS_RANK_HPA_SHARD_SET, malloc_mutex_rank_exclusive);
@@ -127,8 +194,10 @@ hpa_shard_sets_boot(tsdn_t *tsdn, hpa_shard_sets_t *sets, base_t *base,
 		assert(band_max >= band_min);
 		/* A band without shards joins the set of the band below. */
 		if (config->nshards[i] != 0) {
+			bool dynamic = (config->mode
+			    == hpa_shard_sets_mode_auto);
 			if (hpa_shard_set_init(tsdn, &sets->sets[nsets], sets,
-			        config->nshards[i], opts, sec_opts)) {
+			        config->nshards[i], dynamic, opts, sec_opts)) {
 				return true;
 			}
 			nsets++;
@@ -150,8 +219,8 @@ hpa_shard_choose_hard(
     tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity) {
 	assert(shard_set->nshards > 0);
 
-	unsigned idx = affinity % shard_set->nshards;
 	malloc_mutex_lock(tsdn, &shard_set->init_mtx);
+	unsigned     idx = hpa_shard_set_slot_pick(shard_set, affinity);
 	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
 	    &shard_set->shards[idx], ATOMIC_RELAXED);
 	if (shard == NULL) {
@@ -245,9 +314,257 @@ hpa_shard_sets_set_deferral_allowed(
 	}
 }
 
+/*
+ * init_mtx-locked accessors for resize state.  Writers are serialized by
+ * init_mtx, so relaxed loads/stores suffice until active_nshards is published
+ * with ATOMIC_RELEASE.
+ */
+static inline unsigned
+resize_active_get_locked(tsdn_t *tsdn, const hpa_shard_set_t *shard_set) {
+	malloc_mutex_assert_owner(tsdn, (malloc_mutex_t *)&shard_set->init_mtx);
+	return atomic_load_u(&shard_set->resize.active_nshards, ATOMIC_RELAXED);
+}
+
+static inline unsigned
+resize_route_get_locked(
+    tsdn_t *tsdn, const hpa_shard_set_t *shard_set, unsigned pos) {
+	malloc_mutex_assert_owner(tsdn, (malloc_mutex_t *)&shard_set->init_mtx);
+	return atomic_load_u(&shard_set->resize.route[pos], ATOMIC_RELAXED);
+}
+
+static inline void
+resize_route_set_locked(
+    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned pos, unsigned slot) {
+	malloc_mutex_assert_owner(tsdn, &shard_set->init_mtx);
+	atomic_store_u(&shard_set->resize.route[pos], slot, ATOMIC_RELAXED);
+}
+
+static inline hpa_shard_t *
+resize_shard_get_locked(
+    tsdn_t *tsdn, const hpa_shard_set_t *shard_set, unsigned slot) {
+	malloc_mutex_assert_owner(tsdn, (malloc_mutex_t *)&shard_set->init_mtx);
+	return (hpa_shard_t *)atomic_load_p(
+	    &shard_set->shards[slot], ATOMIC_RELAXED);
+}
+
+typedef struct hpa_shard_set_sample_s hpa_shard_set_sample_t;
+struct hpa_shard_set_sample_s {
+	uint64_t ops;
+	uint64_t contended;
+	/* Position in route[0..active) holding the fewest active pages. */
+	unsigned least_active_pos;
+};
+
+/*
+ * Grow when worker lock volume is meaningful and at least GROW_PCT% of lock
+ * acquisitions hit the slow path: contended / ops >= GROW_PCT / 100.
+ */
+static inline bool
+hpa_shard_set_should_grow(const hpa_shard_set_sample_t *sample) {
+	return sample->ops >= HPA_SHARD_SET_RESIZE_MIN_OPS
+	    && sample->contended * 100 >= HPA_SHARD_SET_GROW_PCT * sample->ops;
+}
+
+/*
+ * Shrink when traffic is below the volume floor or at most SHRINK_PCT% of lock
+ * acquisitions were contended: contended / ops <= SHRINK_PCT / 100.
+ */
+static inline bool
+hpa_shard_set_should_shrink(const hpa_shard_set_sample_t *sample) {
+	return sample->ops < HPA_SHARD_SET_RESIZE_MIN_OPS
+	    || sample->contended * 100
+	        <= HPA_SHARD_SET_SHRINK_PCT * sample->ops;
+}
+
+/*
+ * Samples and resets per-shard lock counters across all active shards in
+ * route[0..active), returning aggregate contention and the position of the
+ * least-allocated shard (the best candidate to retire on shrink so the fewest
+ * live pages are left soft-draining).
+ */
+static hpa_shard_set_sample_t
+hpa_shard_set_sample_contention_locked(
+    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned active) {
+	malloc_mutex_assert_owner(tsdn, &shard_set->init_mtx);
+
+	hpa_shard_set_sample_t sample = {0, 0, active - 1};
+	size_t                 least_active_pages = SIZE_MAX;
+	for (unsigned pos = 0; pos < active; pos++) {
+		unsigned     slot = resize_route_get_locked(
+                    tsdn, shard_set, pos);
+		hpa_shard_t *shard = resize_shard_get_locked(
+		    tsdn, shard_set, slot);
+		if (shard == NULL) {
+			sample.least_active_pos = pos;
+			least_active_pages = 0;
+			continue;
+		}
+		uint64_t shard_ops = 0;
+		uint64_t shard_contended = 0;
+		size_t   shard_active_pages = 0;
+		hpa_shard_contention_take(tsdn, shard, &shard_ops,
+		    &shard_contended, &shard_active_pages);
+		sample.ops += shard_ops;
+		sample.contended += shard_contended;
+		if (shard_active_pages < least_active_pages) {
+			least_active_pages = shard_active_pages;
+			sample.least_active_pos = pos;
+		}
+	}
+	return sample;
+}
+
+static void
+hpa_shard_set_grow_locked(
+    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned active) {
+	malloc_mutex_assert_owner(tsdn, &shard_set->init_mtx);
+	assert(active < shard_set->nshards);
+
+	/*
+	 * If this band re-grows soon after retiring a shard, active shards was
+	 * genuinely needed (or load is oscillating); double the quiet period
+	 * required before the next shrink to damp oscillation.
+	 */
+	unsigned req = shard_set->resize.shrink_required_streak;
+	if (shard_set->resize.ticks_since_shrink
+	    <= req * 2 + HPA_SHARD_SET_GROW_STREAK) {
+		unsigned next = req * 2;
+		if (next > HPA_SHARD_SET_SHRINK_STREAK_MAX) {
+			next = HPA_SHARD_SET_SHRINK_STREAK_MAX;
+		}
+		shard_set->resize.shrink_required_streak = next;
+	}
+	atomic_store_u(
+	    &shard_set->resize.active_nshards, active + 1, ATOMIC_RELEASE);
+}
+
+/*
+ * Retires the shard at retire_pos from the active routing prefix by swapping it
+ * to the tail (active - 1) and publishing active - 1.  New allocations stop
+ * routing to the retired shard while its existing pageslabs soft-drain; a
+ * future grow reactivates this slot first.
+ */
+static void
+hpa_shard_set_retire_shard_locked(tsdn_t *tsdn, hpa_shard_set_t *shard_set,
+    unsigned active, unsigned retire_pos) {
+	malloc_mutex_assert_owner(tsdn, &shard_set->init_mtx);
+	assert(active > 1);
+
+	unsigned last_pos = active - 1;
+	if (retire_pos != last_pos) {
+		unsigned retired_slot = resize_route_get_locked(
+		    tsdn, shard_set, retire_pos);
+		unsigned last_slot = resize_route_get_locked(
+		    tsdn, shard_set, last_pos);
+		resize_route_set_locked(tsdn, shard_set, retire_pos, last_slot);
+		resize_route_set_locked(tsdn, shard_set, last_pos,
+		    retired_slot);
+	}
+	atomic_store_u(
+	    &shard_set->resize.active_nshards, active - 1, ATOMIC_RELEASE);
+	shard_set->resize.ticks_since_shrink = 0;
+}
+
+static void
+hpa_shard_set_maybe_resize(tsdn_t *tsdn, hpa_shard_set_t *shard_set) {
+	if (!shard_set->resize.enabled || shard_set->nshards <= 1) {
+		return;
+	}
+	const hpa_hooks_t *hooks = &shard_set->sets->central->hooks;
+	malloc_mutex_lock(tsdn, &shard_set->init_mtx);
+	unsigned active = resize_active_get_locked(tsdn, shard_set);
+	if (nstime_equals_zero(&shard_set->resize.last_check)) {
+		/* Start the first sampling window cleanly, discarding boot ops. */
+		(void)hpa_shard_set_sample_contention_locked(
+		    tsdn, shard_set, active);
+		hooks->curtime(
+		    &shard_set->resize.last_check, /* first_reading */ true);
+		malloc_mutex_unlock(tsdn, &shard_set->init_mtx);
+		return;
+	}
+	if (hooks->ms_since(&shard_set->resize.last_check)
+	    < hpa_shard_set_resize_interval_ms()) {
+		malloc_mutex_unlock(tsdn, &shard_set->init_mtx);
+		return;
+	}
+	hooks->curtime(&shard_set->resize.last_check, /* first_reading */ true);
+	if (shard_set->resize.ticks_since_shrink < UINT_MAX) {
+		shard_set->resize.ticks_since_shrink++;
+	}
+
+	hpa_shard_set_sample_t sample = hpa_shard_set_sample_contention_locked(
+	    tsdn, shard_set, active);
+
+	if (active < shard_set->nshards && hpa_shard_set_should_grow(&sample)) {
+		shard_set->resize.shrink_streak = 0;
+		if (++shard_set->resize.grow_streak
+		    >= HPA_SHARD_SET_GROW_STREAK) {
+			hpa_shard_set_grow_locked(tsdn, shard_set, active);
+			shard_set->resize.grow_streak = 0;
+		}
+	} else if (active > 1 && hpa_shard_set_should_shrink(&sample)) {
+		shard_set->resize.grow_streak = 0;
+		if (++shard_set->resize.shrink_streak
+		    >= shard_set->resize.shrink_required_streak) {
+			hpa_shard_set_retire_shard_locked(
+			    tsdn, shard_set, active, sample.least_active_pos);
+			shard_set->resize.shrink_streak = 0;
+		}
+	} else {
+		shard_set->resize.grow_streak = 0;
+		shard_set->resize.shrink_streak = 0;
+	}
+	malloc_mutex_unlock(tsdn, &shard_set->init_mtx);
+}
+
+static uint64_t
+hpa_shard_set_time_until_resize(tsdn_t *tsdn, hpa_shard_set_t *shard_set) {
+	if (!shard_set->resize.enabled || shard_set->nshards <= 1) {
+		return DEFERRED_WORK_MAX;
+	}
+	const hpa_hooks_t *hooks = &shard_set->sets->central->hooks;
+	malloc_mutex_lock(tsdn, &shard_set->init_mtx);
+	unsigned active = resize_active_get_locked(tsdn, shard_set);
+	bool     need_check = (active > 1)
+	    || (shard_set->resize.grow_streak > 0);
+	if (!need_check && active < shard_set->nshards) {
+		for (unsigned pos = 0; pos < active; pos++) {
+			unsigned slot = resize_route_get_locked(
+			    tsdn, shard_set, pos);
+			hpa_shard_t *shard = resize_shard_get_locked(
+			    tsdn, shard_set, slot);
+			if (shard != NULL
+			    && hpa_shard_has_contention(tsdn, shard)) {
+				need_check = true;
+				break;
+			}
+		}
+	}
+	uint64_t time_ns = DEFERRED_WORK_MAX;
+	if (need_check) {
+		uint64_t interval_ms = hpa_shard_set_resize_interval_ms();
+		if (nstime_equals_zero(&shard_set->resize.last_check)) {
+			/* Arm last_check promptly on the first wake from idle. */
+			time_ns = DEFERRED_WORK_MIN;
+		} else {
+			uint64_t elapsed_ms = hooks->ms_since(
+			    &shard_set->resize.last_check);
+			time_ns = elapsed_ms >= interval_ms
+			    ? DEFERRED_WORK_MIN
+			    : hpa_shard_set_deferred_work_ns(
+			          interval_ms - elapsed_ms);
+		}
+	}
+	malloc_mutex_unlock(tsdn, &shard_set->init_mtx);
+	return time_ns;
+}
+
 void
 hpa_shard_sets_do_deferred_work(tsdn_t *tsdn, hpa_shard_sets_t *sets) {
 	hpa_shard_sets_for_each_shard(tsdn, sets, hpa_shard_do_deferred_work);
+	for (unsigned i = 0; i < sets->nsets; i++) {
+		hpa_shard_set_maybe_resize(tsdn, &sets->sets[i]);
+	}
 }
 
 uint64_t
@@ -255,6 +572,14 @@ hpa_shard_sets_time_until_deferred_work(tsdn_t *tsdn, hpa_shard_sets_t *sets) {
 	uint64_t time = DEFERRED_WORK_MAX;
 	for (unsigned i = 0; i < sets->nsets; i++) {
 		hpa_shard_set_t *shard_set = &sets->sets[i];
+		uint64_t         resize_time = hpa_shard_set_time_until_resize(
+                    tsdn, shard_set);
+		if (resize_time == DEFERRED_WORK_MIN) {
+			return resize_time;
+		}
+		if (resize_time < time) {
+			time = resize_time;
+		}
 		for (unsigned j = 0; j < shard_set->nshards; j++) {
 			hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
 			    &shard_set->shards[j], ATOMIC_ACQUIRE);

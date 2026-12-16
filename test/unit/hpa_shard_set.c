@@ -1,5 +1,6 @@
 #include "test/jemalloc_test.h"
 
+#include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa_shard_set.h"
 
 /*
@@ -72,6 +73,7 @@ real_sets_create(tsdn_t *tsdn) {
 	/* Set 0 is the first band, set 1 every larger size the HPA serves. */
 	hpa_shard_sets_config_t config;
 	memset(&config, 0, sizeof(config));
+	config.mode = hpa_shard_sets_mode_fixed;
 	config.nshards[0] = 4;
 	config.nshards[1] = 4;
 
@@ -85,6 +87,7 @@ real_sets_create(tsdn_t *tsdn) {
 static void
 real_sets_destroy(tsdn_t *tsdn, real_sets_t *rs) {
 	base_delete(tsdn, rs->base);
+	rtree_ctx_data_init(tsd_rtree_ctx(tsd_fetch()));
 	free(rs);
 }
 
@@ -178,6 +181,8 @@ TEST_BEGIN(test_boot_layout) {
 	real_sets_t *rs = real_sets_create(tsdn);
 	for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
 		hpa_shard_sets_config_t config;
+		memset(&config, 0, sizeof(config));
+		config.mode = hpa_shard_sets_mode_fixed;
 		memcpy(config.nshards, cases[c].nshards,
 		    sizeof(config.nshards));
 		hpa_shard_opts_t opts = opt_hpa_opts;
@@ -320,6 +325,9 @@ TEST_END
 TEST_BEGIN(test_config_validate) {
 	hpa_shard_sets_config_t config;
 	memset(&config, 0, sizeof(config));
+	expect_true(hpa_shard_sets_config_validate(&config, HUGEPAGE),
+	    "disabled config should not validate for boot");
+	config.mode = hpa_shard_sets_mode_fixed;
 	config.nshards[0] = 4;
 	expect_false(hpa_shard_sets_config_validate(&config, HUGEPAGE),
 	    "one set for every size rejected");
@@ -416,9 +424,236 @@ TEST_BEGIN(test_stats_unbooted) {
 }
 TEST_END
 
+static uint64_t test_dynamic_now_ms;
+
+static void
+test_dynamic_curtime(nstime_t *r_time, bool first_reading) {
+	(void)first_reading;
+	nstime_init(r_time, test_dynamic_now_ms * KQU(1000000));
+}
+
+static uint64_t
+test_dynamic_ms_since(nstime_t *past_time) {
+	return test_dynamic_now_ms - (nstime_ns(past_time) / KQU(1000000));
+}
+
+static void
+dynamic_test_sets_boot(tsdn_t *tsdn, real_sets_t *rs, hpa_central_t *central,
+    hpa_shard_sets_t *sets, unsigned narenas) {
+	hpa_shard_sets_config_t config;
+	memset(&config, 0, sizeof(config));
+	config.mode = hpa_shard_sets_mode_auto;
+	hpa_shard_sets_config_resolve(&config, narenas, 64 * 1024);
+	expect_d_eq(config.mode, hpa_shard_sets_mode_auto, "");
+	for (unsigned i = 0; i < 4; i++) {
+		expect_u_eq(config.nshards[i], narenas, "");
+	}
+
+	hpa_shard_opts_t opts = opt_hpa_opts;
+	opts.slab_max_alloc = 64 * 1024;
+	opts.dirty_mult = (fxp_t)-1;
+	opts.hugify_style = hpa_hugify_style_none;
+	opts.deferral_allowed = true;
+	sec_opts_t sec_opts = {0};
+
+	test_dynamic_now_ms = 1000;
+	hpa_hooks_t hooks = hpa_hooks_default;
+	hooks.curtime = &test_dynamic_curtime;
+	hooks.ms_since = &test_dynamic_ms_since;
+	assert_false(hpa_central_init(central, rs->base, &hooks), "");
+
+	memset(sets, 0, sizeof(*sets));
+	assert_false(hpa_shard_sets_boot(tsdn, sets, rs->base, central,
+	    &rs->emap, &rs->edata_cache, &config, &opts, &sec_opts), "");
+	expect_u_eq(sets->nsets, 4, "auto should boot 4 size bands");
+}
+
+TEST_BEGIN(test_dynamic_resize) {
+	test_skip_if(!hpa_supported());
+
+	tsdn_t          *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t     *rs = real_sets_create(tsdn);
+	hpa_central_t    central;
+	hpa_shard_sets_t sets;
+	dynamic_test_sets_boot(tsdn, rs, &central, &sets, 4);
+
+	hpa_shard_set_t *set = &sets.sets[0];
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1,
+	    "dynamic set should start with 1 active shard");
+
+	/* Idle at active == 1 with no contention: sleep indefinitely. */
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    DEFERRED_WORK_MAX,
+	    "idle dynamic set at 1 shard must not request periodic wakeups");
+
+	hpa_shard_t *s0 = hpa_shard_choose(tsdn, set, 0);
+	assert_ptr_not_null(s0, "");
+	expect_ptr_eq(hpa_shard_choose(tsdn, set, 1), s0,
+	    "all affinities route to shard 0 while active == 1");
+
+	/* First contention before last_check is armed requests prompt arming. */
+	s0->nlock_ops = 5000;
+	s0->nlock_contended = 4000;
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    DEFERRED_WORK_MIN,
+	    "unarmed contended set should arm last_check promptly");
+
+	/* First deferred tick initializes last_check and discards boot ops. */
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u64_eq(s0->nlock_ops, 0, "boot ops should be discarded");
+	expect_u64_eq(s0->nlock_contended, 0, "");
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1, "");
+
+	/* Contention requests wake at remaining interval (10s - 3s = 7s). */
+	s0->nlock_ops = 2000;
+	s0->nlock_contended = 1400;
+	test_dynamic_now_ms += 3000;
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    7000 * KQU(1000000),
+	    "should report exact remaining time until next resize check");
+	test_dynamic_now_ms += 7000;
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1,
+	    "1 contended interval must not grow");
+
+	/* Second consecutive contended interval still below 3-streak. */
+	s0->nlock_ops = 2000;
+	s0->nlock_contended = 1400;
+	test_dynamic_now_ms += 10000;
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1,
+	    "2 contended intervals must not grow");
+
+	/* Third consecutive contended interval grows +1 (1 -> 2). */
+	s0->nlock_ops = 2000;
+	s0->nlock_contended = 1400;
+	test_dynamic_now_ms += 10000;
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u_eq(hpa_shard_set_active_nshards(set), 2,
+	    "3 consecutive contended intervals should grow +1");
+	hpa_shard_t *s1 = hpa_shard_choose(tsdn, set, 1);
+	assert_ptr_not_null(s1, "");
+	expect_ptr_ne(s0, s1, "affinity 1 should now route to a second shard");
+
+	/*
+	 * Pin an allocation on s1 so s0 has lower nactive (0 < 1): soft-drain
+	 * must evict s0 via route[] swap and keep s1 active.
+	 */
+	bool     deferred = false;
+	edata_t *e1 = hpa_alloc(tsdn, s1, PAGE, PAGE, false, false, false,
+	    &deferred);
+	assert_ptr_not_null(e1, "");
+
+	for (unsigned i = 0; i < 5; i++) {
+		test_dynamic_now_ms += 10000;
+		hpa_shard_sets_do_deferred_work(tsdn, &sets);
+		expect_u_eq(hpa_shard_set_active_nshards(set), 2,
+		    "below 6 quiet intervals should not shrink");
+	}
+	test_dynamic_now_ms += 10000;
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1,
+	    "6 quiet intervals should soft-drain -1");
+	expect_ptr_eq(hpa_shard_choose(tsdn, set, 0), s1,
+	    "busier shard s1 should remain active after soft-draining s0");
+	expect_ptr_eq(hpa_shard_choose(tsdn, set, 1), s1, "");
+
+	/* Back at active == 1 and quiet: returns to indefinite sleep. */
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    DEFERRED_WORK_MAX,
+	    "shrunk quiet set at 1 shard should sleep indefinitely");
+
+	/* Re-growing reuses soft-drained s0 and doubles shrink backoff (6 -> 12). */
+	for (unsigned i = 0; i < 3; i++) {
+		s1->nlock_ops = 2000;
+		s1->nlock_contended = 1400;
+		test_dynamic_now_ms += 10000;
+		hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	}
+	expect_u_eq(hpa_shard_set_active_nshards(set), 2, "");
+	expect_ptr_eq(hpa_shard_choose(tsdn, set, 1), s0,
+	    "re-grow should reactivate soft-drained s0");
+	expect_ptr_null(atomic_load_p(&set->shards[2], ATOMIC_RELAXED),
+	    "re-grow should not allocate a new slot");
+
+	/* After re-growing soon after a shrink, 11 quiet ticks must not shrink. */
+	for (unsigned i = 0; i < 11; i++) {
+		test_dynamic_now_ms += 10000;
+		hpa_shard_sets_do_deferred_work(tsdn, &sets);
+		expect_u_eq(hpa_shard_set_active_nshards(set), 2,
+		    "backed-off shrink should hold until 12 quiet intervals");
+	}
+	test_dynamic_now_ms += 10000;
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1,
+	    "12th quiet interval should shrink under 2x backoff");
+
+	hpa_dalloc(tsdn, s1, e1, &deferred);
+	hpa_shard_destroy(tsdn, s0);
+	hpa_shard_destroy(tsdn, s1);
+	real_sets_destroy(tsdn, rs);
+}
+TEST_END
+
+TEST_BEGIN(test_dynamic_resize_timer_scale) {
+	test_skip_if(!hpa_supported());
+
+	tsdn_t          *tsdn = tsd_tsdn(tsd_fetch());
+	real_sets_t     *rs = real_sets_create(tsdn);
+	hpa_central_t    central;
+	hpa_shard_sets_t sets;
+	dynamic_test_sets_boot(tsdn, rs, &central, &sets, 4);
+
+	hpa_shard_set_t *set = &sets.sets[0];
+	hpa_shard_t     *s0 = hpa_shard_choose(tsdn, set, 0);
+	assert_ptr_not_null(s0, "");
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+
+	unsigned old_scale = 1;
+	unsigned new_scale = 2;
+	size_t   sz = sizeof(old_scale);
+	assert_d_eq(mallctl("timer_scale", &old_scale, &sz, &new_scale,
+	                sizeof(new_scale)),
+	    0, "");
+
+	/* With timer_scale == 2, interval is 20s: 10s leaves 10s remaining. */
+	s0->nlock_ops = 2000;
+	s0->nlock_contended = 1400;
+	test_dynamic_now_ms += 10000;
+	expect_u64_eq(hpa_shard_sets_time_until_deferred_work(tsdn, &sets),
+	    10000 * KQU(1000000),
+	    "timer_scale=2 should double resize interval to 20s");
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u64_eq(s0->nlock_ops, 2000,
+	    "10s should not have sampled under timer_scale=2");
+
+	/* Reaching 20s samples interval 1, and two more 20s intervals grow. */
+	test_dynamic_now_ms += 10000;
+	hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	expect_u64_eq(s0->nlock_ops, 0, "20s should sample under timer_scale=2");
+	expect_u_eq(hpa_shard_set_active_nshards(set), 1, "");
+
+	for (unsigned i = 0; i < 2; i++) {
+		s0->nlock_ops = 2000;
+		s0->nlock_contended = 1400;
+		test_dynamic_now_ms += 20000;
+		hpa_shard_sets_do_deferred_work(tsdn, &sets);
+	}
+	expect_u_eq(hpa_shard_set_active_nshards(set), 2,
+	    "3 scaled 20s intervals should grow +1");
+
+	assert_d_eq(mallctl("timer_scale", NULL, NULL, &old_scale,
+	                sizeof(old_scale)),
+	    0, "");
+	hpa_shard_destroy(tsdn, s0);
+	real_sets_destroy(tsdn, rs);
+}
+TEST_END
+
 int
 main(void) {
 	return test_no_reentrancy(test_boot_layout, test_lazy_init,
 	    test_fork_hooks, test_pick_by_affinity, test_config_validate,
-	    test_stats_without_shards, test_stats_unbooted);
+	    test_stats_without_shards, test_stats_unbooted,
+	    test_dynamic_resize, test_dynamic_resize_timer_scale);
 }
