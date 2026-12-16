@@ -9,9 +9,14 @@
 #include <jemalloc/internal/jemalloc_probe_custom.h>
 #elif defined(_MSC_VER)
 #define JE_USDT(provider, name, N, ...) /* Nothing */
-#else /*  no USDT, just check the args */
+#else /* No USDT, check the arguments without evaluating them. */
 
-#define JE_USDT(provider, name, N, ...) _JE_USDT_CHECK_ARG##N(__VA_ARGS__)
+#define JE_USDT(provider, name, N, ...)					\
+	do {								\
+		if (0) {						\
+			_JE_USDT_CHECK_ARG##N(__VA_ARGS__);		\
+		}							\
+	} while (0)
 
 #define _JE_USDT_CHECK_ARG1(a)						\
 	do {								\
