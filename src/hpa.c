@@ -4,7 +4,6 @@
 #include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa.h"
 #include "jemalloc/internal/hpa_utils.h"
-#include "jemalloc/internal/jemalloc_probe.h"
 #include "jemalloc/internal/witness.h"
 
 static void hpa_dalloc_batch(tsdn_t *tsdn, hpa_shard_t *shard,
@@ -724,8 +723,6 @@ hpa_try_alloc_one_offset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 	}
 
 	void *addr = hpdata_reserve_alloc_offset(ps, size, alloc_offset);
-	JE_USDT(jemalloc, hpa_alloc, 5, shard->ind, addr, size,
-	    hpdata_nactive_get(ps), hpdata_age_get(ps));
 	/* pa_alloc() assigns an arena later when it reaches arena bins. */
 	edata_init(edata, EDATA_ARENA_IND_UNASSOCIATED, addr, size,
 	    /* slab */ false, SC_NSIZES,
@@ -1102,8 +1099,6 @@ hpa_dalloc_locked(tsdn_t *tsdn, hpa_shard_t *shard, edata_t *edata) {
 	edata_cache_fast_put(tsdn, &shard->ecf, edata);
 
 	hpa_unreserve_locked(tsdn, shard, ps, unreserve_addr, unreserve_size);
-	JE_USDT(jemalloc, hpa_dalloc, 5, shard->ind, unreserve_addr,
-	    unreserve_size, hpdata_nactive_get(ps), hpdata_age_get(ps));
 }
 
 static void
@@ -1184,8 +1179,6 @@ hpa_expand(tsdn_t *tsdn, hpa_shard_t *shard, edata_t *edata, size_t old_size,
 	psset_alloc_update_t update;
 	psset_alloc_update_begin(&shard->psset, ps, &update);
 	hpdata_reserve_range(ps, past, expand_amount);
-	JE_USDT(jemalloc, hpa_expand, 5, shard->ind, edata_base_get(edata),
-	    new_size, hpdata_nactive_get(ps), hpdata_age_get(ps));
 	hpa_update_purge_hugify_eligibility(tsdn, shard, ps);
 	psset_alloc_update_end(&shard->psset, ps, &update);
 	hpa_shard_maybe_do_deferred_work(tsdn, shard, /* forced */ false);
@@ -1206,8 +1199,6 @@ hpa_shrink(tsdn_t *tsdn, hpa_shard_t *shard, edata_t *edata, size_t old_size,
 	malloc_mutex_lock(tsdn, &shard->mtx);
 	hpa_unreserve_locked(
 	    tsdn, shard, ps, edata_past_get(edata), old_size - new_size);
-	JE_USDT(jemalloc, hpa_shrink, 5, shard->ind, edata_base_get(edata),
-	    new_size, hpdata_nactive_get(ps), hpdata_age_get(ps));
 	hpa_shard_maybe_do_deferred_work(tsdn, shard, /* forced */ false);
 	*deferred_work_generated = hpa_shard_has_deferred_work(tsdn, shard);
 	malloc_mutex_unlock(tsdn, &shard->mtx);
