@@ -106,6 +106,9 @@ any of the following arguments (not a definitive list) to 'configure':
     for static libraries, naming collisions are a real possibility.  By
     default, <prefix> is empty, which results in a symbol prefix of je_ .
 
+    When building with GCC link-time optimization, configure jemalloc with
+    `NM=gcc-nm` so that `nm` can read LTO object files.
+
 * `--with-install-suffix=<suffix>`
 
     Append `<suffix>` to the base name of all installed files, such that multiple
