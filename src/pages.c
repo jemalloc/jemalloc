@@ -374,7 +374,8 @@ pages_purge_process_madvise(void *vec, size_t vec_len, size_t total_bytes) {
 
 static bool
 pages_should_skip_set_thp_state(void) {
-	if (opt_thp == thp_mode_do_nothing
+	if (init_system_thp_mode == system_thp_mode_not_supported
+	    || opt_thp == thp_mode_do_nothing
 	    || (opt_thp == thp_mode_always
 	        && init_system_thp_mode == system_thp_mode_always)
 	    || (opt_thp == thp_mode_never
