@@ -95,23 +95,40 @@ for t in $@; do
       fail_count=$((fail_count+1))
       ;;
     *)
+      # Unexpected exit status: the test crashed (e.g. abort on a failed
+      # assertion) or failed to run at all.  Count it as a failure and keep
+      # going, so one bad test neither hides the rest of the suite nor
+      # suppresses the summary; the summary and exit status still report it.
+      fail_count=$((fail_count+1))
+      echo "FAIL: ${t} (exit code ${result_code})"
       color_start=''
       color_end=''
       if [ -t 2 ] && tput colors >/dev/null 2>&1; then
         color_start='\033[31m'
         color_end='\033[0m'
       fi
-      printf "${color_start}Test harness error: %s w/ MALLOC_CONF=\"%s\"${color_end}\n" "${t}" "${MALLOC_CONF}" 1>&2
       printf "${color_start}Use prefix to debug, e.g. JEMALLOC_TEST_PREFIX=\"gdb --args\" sh test/test.sh %s${color_end}\n" "${t}" 1>&2
-      exit 1
+      ;;
   esac
 done
 
 total_count=`expr ${pass_count} + ${skip_count} + ${fail_count}`
 echo
 echo "Test suite summary: pass: ${pass_count}/${total_count}, skip: ${skip_count}/${total_count}, fail: ${fail_count}/${total_count}"
+# When driven from the Makefile's aggregated check targets, record this run's
+# counts so a final target can print a combined summary.  Appends are single
+# short writes, so concurrent test.sh invocations under make -j don't
+# interleave.  Unset when test.sh is run directly: behavior is unchanged.
+if [ "x${JEMALLOC_TEST_SUMMARY_FILE}" != "x" ] ; then
+  # A lost counts line must fail loudly, never silently: in aggregate mode
+  # the summary would otherwise report the remaining rows as a pass.
+  echo "${pass_count} ${skip_count} ${fail_count}" \
+    >> "${JEMALLOC_TEST_SUMMARY_FILE}" || exit 1
+fi
 
-if [ ${fail_count} -eq 0 ] ; then
+if [ ${fail_count} -eq 0 -o "x${JEMALLOC_TEST_AGGREGATE}" != "x" ] ; then
+  # In aggregate mode failures are reported through the counts file and the
+  # combined summary, so always succeed here and let the summary fail check.
   exit 0
 else
   exit 1
