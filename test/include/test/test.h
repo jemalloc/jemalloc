@@ -517,6 +517,15 @@ typedef enum {
 } test_status_t;
 
 typedef void(test_t)(void);
+typedef bool(test_config_supported_t)(void);
+typedef test_status_t(test_config_run_t)(void);
+
+typedef struct test_config_s {
+	const char              *name;
+	const char              *malloc_conf;
+	test_config_supported_t *supported;
+	test_config_run_t       *run;
+} test_config_t;
 
 #define TEST_BEGIN(f)                                                          \
 	static void f(void) {                                                  \
@@ -537,6 +546,12 @@ typedef void(test_t)(void);
 
 #define test_no_malloc_init(...) p_test_no_malloc_init(__VA_ARGS__, NULL)
 
+#define test_with_conf(conf, supported, ...)                                   \
+	p_test_with_conf(conf, supported, __VA_ARGS__, NULL)
+
+#define test_no_reentrancy_with_conf(conf, supported, ...)                     \
+	p_test_no_reentrancy_with_conf(conf, supported, __VA_ARGS__, NULL)
+
 #define test_skip_if(e)                                                        \
 	do {                                                                   \
 		if (e) {                                                       \
@@ -546,7 +561,15 @@ typedef void(test_t)(void);
 		}                                                              \
 	} while (0)
 
-bool test_is_reentrant(void);
+bool        test_is_reentrant(void);
+const char *test_config_name(void);
+
+bool test_config_fill_supported(void);
+bool test_config_prof_supported(void);
+bool test_config_stats_supported(void);
+
+test_status_t test_configs(const test_config_t *configs, size_t nconfigs,
+    test_config_run_t *default_run);
 
 void test_skip(const char *format, ...) JEMALLOC_FORMAT_PRINTF(1, 2);
 void test_fail(const char *format, ...) JEMALLOC_FORMAT_PRINTF(1, 2);
@@ -555,6 +578,10 @@ void test_fail(const char *format, ...) JEMALLOC_FORMAT_PRINTF(1, 2);
 test_status_t p_test(test_t *t, ...);
 test_status_t p_test_no_reentrancy(test_t *t, ...);
 test_status_t p_test_no_malloc_init(test_t *t, ...);
+test_status_t p_test_with_conf(const char *malloc_conf,
+    test_config_supported_t *supported, test_t *t, ...);
+test_status_t p_test_no_reentrancy_with_conf(const char *malloc_conf,
+    test_config_supported_t *supported, test_t *t, ...);
 bool          p_test_init(const char *name);
 void          p_test_fini(bool skip_test);
 void p_test_fail(bool may_abort, const char *prefix, const char *message);
