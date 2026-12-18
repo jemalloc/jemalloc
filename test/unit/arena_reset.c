@@ -1,6 +1,4 @@
-#ifndef ARENA_RESET_PROF_C_
-#	include "test/jemalloc_test.h"
-#endif
+#include "test/jemalloc_test.h"
 
 #include "jemalloc/internal/extent_mmap.h"
 #include "jemalloc/internal/rtree.h"
@@ -409,18 +407,30 @@ TEST_BEGIN(test_arena_reset_nonfull_slabs) {
 }
 TEST_END
 
-int
-main(void) {
-#ifdef ARENA_RESET_WITH_HPA
-	/* hpa:true in the .sh would abort init where the HPA is unsupported. */
-	if (hpa_supported()) {
-		opt_hpa = true;
-	} else {
-		return test_status_skip;
-	}
-#endif /* ARENA_RESET_WITH_HPA */
-
+static test_status_t
+run_arena_reset(void) {
 	return test(test_arena_reset, test_arena_destroy_initial,
 	    test_arena_destroy_hooks_default, test_arena_destroy_hooks_unmap,
 	    test_arena_reset_nonfull_slabs);
+}
+
+static test_status_t
+run_arena_reset_prof(void) {
+	/* Sampled small allocations are promoted and do not use slabs. */
+	return test(test_arena_reset, test_arena_destroy_initial,
+	    test_arena_destroy_hooks_default, test_arena_destroy_hooks_unmap);
+}
+
+static const test_config_t arena_reset_configs[] = {
+	{"default", "", NULL, NULL},
+	{"hpa", "hpa:true", hpa_supported, NULL},
+	{"prof", "prof:true,lg_prof_sample:0", test_config_prof_supported,
+	    run_arena_reset_prof},
+};
+
+int
+main(void) {
+	return test_configs(arena_reset_configs,
+	    sizeof(arena_reset_configs) / sizeof(arena_reset_configs[0]),
+	    run_arena_reset);
 }
