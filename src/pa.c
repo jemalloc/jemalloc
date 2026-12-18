@@ -6,6 +6,7 @@
 #include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa.h"
 #include "jemalloc/internal/hpa_shard_set.h"
+#include "jemalloc/internal/jemalloc_probe.h"
 #include "jemalloc/internal/pa.h"
 
 static void
@@ -166,6 +167,11 @@ pa_shard_destroy(tsdn_t *tsdn, pa_shard_t *shard) {
 	}
 }
 
+static inline unsigned
+pa_probe_flags(bool slab, bool zero, bool guarded) {
+	return (slab ? 1U : 0) | (zero ? 2U : 0) | (guarded ? 4U : 0);
+}
+
 edata_t *
 pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
     size_t alignment, bool slab, bool zero, bool guarded,
@@ -222,6 +228,15 @@ pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
 		if (slab && (size > 2 * PAGE)) {
 			emap_register_interior(tsdn, shard->emap, edata, szind);
 		}
+		JE_USDT(jemalloc, pa_alloc, 9, shard->ind,
+		    edata_base_get(edata), size, pa_shard_nactive(shard),
+		    edata_sn_get(edata), usize, alignment,
+		    pa_probe_flags(slab, zero, guarded),
+		    (unsigned)edata_pai_get(edata));
+	} else {
+		JE_USDT(jemalloc, pa_alloc_err, 9, shard->ind, (void *)NULL,
+		    size, pa_shard_nactive(shard), (uint64_t)0, usize,
+		    alignment, pa_probe_flags(slab, zero, guarded), 2U);
 	}
 	return edata;
 }
@@ -258,6 +273,10 @@ pa_expand(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 	pa_nactive_add(shard, expand_amount >> LG_PAGE);
 	edata_szind_set(edata, szind);
 	emap_remap(tsdn, shard->emap, edata, szind, /* slab */ false);
+	JE_USDT(jemalloc, pa_expand, 9, shard->ind, edata_base_get(edata),
+	    new_size, pa_shard_nactive(shard), edata_sn_get(edata),
+	    edata_usize_get(edata), (size_t)0,
+	    pa_probe_flags(false, zero, false), (unsigned)edata_pai_get(edata));
 	return false;
 }
 
@@ -283,6 +302,10 @@ pa_shrink(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 
 	edata_szind_set(edata, szind);
 	emap_remap(tsdn, shard->emap, edata, szind, /* slab */ false);
+	JE_USDT(jemalloc, pa_shrink, 9, shard->ind, edata_base_get(edata),
+	    new_size, pa_shard_nactive(shard), edata_sn_get(edata),
+	    edata_usize_get(edata), (size_t)0, 0U,
+	    (unsigned)edata_pai_get(edata));
 	return false;
 }
 
@@ -298,8 +321,14 @@ pa_dalloc(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata,
 		 */
 	}
 	edata_addr_set(edata, edata_base_get(edata));
-	edata_szind_set(edata, SC_NSIZES);
 	pa_nactive_sub(shard, edata_size_get(edata) >> LG_PAGE);
+	JE_USDT(jemalloc, pa_dalloc, 9, shard->ind, edata_base_get(edata),
+	    edata_size_get(edata), pa_shard_nactive(shard), edata_sn_get(edata),
+	    edata_usize_get(edata), (size_t)0,
+	    pa_probe_flags(
+	        edata_slab_get(edata), false, edata_guarded_get(edata)),
+	    (unsigned)edata_pai_get(edata));
+	edata_szind_set(edata, SC_NSIZES);
 	if (edata_pai_get(edata) == EXTENT_PAI_HPA) {
 		/* An extent cached by the HPA or SEC has no arena owner. */
 		edata_arena_ind_set(edata, EDATA_ARENA_IND_UNASSOCIATED);
