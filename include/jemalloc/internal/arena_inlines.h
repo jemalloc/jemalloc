@@ -186,7 +186,8 @@ large_dalloc_safety_checks(edata_t *edata, const void *ptr, size_t input_size) {
 	 * enabled all the time.
 	 */
 	if (unlikely(edata == NULL
-	        || edata_state_get(edata) != extent_state_active)) {
+	        || edata_state_get(edata) != extent_state_active
+	        || edata_szind_get_maybe_invalid(edata) == SC_NSIZES)) {
 		safety_check_fail(
 		    "Invalid deallocation detected: "
 		    "pages being freed (%p) not currently active, "

@@ -152,6 +152,11 @@ CTL_PROTO(opt_hpa_sec_nshards)
 CTL_PROTO(opt_hpa_sec_max_alloc)
 CTL_PROTO(opt_hpa_sec_max_bytes)
 CTL_PROTO(opt_hpa_shard_sets)
+CTL_PROTO(hpa_nshard_sets)
+CTL_PROTO(hpa_shard_sets_i_size_min)
+CTL_PROTO(hpa_shard_sets_i_size_max)
+CTL_PROTO(hpa_shard_sets_i_nshards)
+INDEX_PROTO(hpa_shard_sets_i)
 CTL_PROTO(opt_experimental_pac_sec_nshards)
 CTL_PROTO(opt_experimental_pac_sec_max_alloc)
 CTL_PROTO(opt_experimental_pac_sec_max_bytes)
@@ -295,67 +300,6 @@ CTL_PROTO(stats_arenas_i_extents_j_retained_bytes)
 CTL_PROTO(stats_arenas_i_extents_j_pinned_bytes)
 INDEX_PROTO(stats_arenas_i_extents_j)
 
-/* Merged set of stats for HPA shard. */
-CTL_PROTO(stats_arenas_i_hpa_shard_npageslabs)
-CTL_PROTO(stats_arenas_i_hpa_shard_nactive)
-CTL_PROTO(stats_arenas_i_hpa_shard_ndirty)
-
-CTL_PROTO(stats_arenas_i_hpa_shard_npurge_passes)
-CTL_PROTO(stats_arenas_i_hpa_shard_npurges)
-CTL_PROTO(stats_arenas_i_hpa_shard_nhugifies)
-CTL_PROTO(stats_arenas_i_hpa_shard_nhugify_failures)
-CTL_PROTO(stats_arenas_i_hpa_shard_ndehugifies)
-
-/* Set of stats for non-hugified and hugified slabs. */
-CTL_PROTO(stats_arenas_i_hpa_shard_slabs_npageslabs_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_slabs_npageslabs_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_slabs_nactive_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_slabs_nactive_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_slabs_ndirty_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_slabs_ndirty_huge)
-
-/* A parallel set of stats for full slabs. */
-CTL_PROTO(stats_arenas_i_hpa_shard_full_slabs_npageslabs_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_full_slabs_npageslabs_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_full_slabs_nactive_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_full_slabs_nactive_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_full_slabs_ndirty_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_full_slabs_ndirty_huge)
-
-/* A parallel set for the empty slabs. */
-CTL_PROTO(stats_arenas_i_hpa_shard_empty_slabs_npageslabs_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_empty_slabs_npageslabs_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_empty_slabs_nactive_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_empty_slabs_nactive_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_empty_slabs_ndirty_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_empty_slabs_ndirty_huge)
-
-/*
- * And one for the slabs that are neither empty nor full, but indexed by how
- * full they are.
- */
-CTL_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j_npageslabs_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j_npageslabs_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j_nactive_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j_nactive_huge)
-CTL_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j_ndirty_nonhuge)
-CTL_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j_ndirty_huge)
-
-INDEX_PROTO(stats_arenas_i_hpa_shard_nonfull_slabs_j)
-CTL_PROTO(stats_arenas_i_hpa_shard_alloc_j_min_extents)
-CTL_PROTO(stats_arenas_i_hpa_shard_alloc_j_max_extents)
-CTL_PROTO(stats_arenas_i_hpa_shard_alloc_j_extents)
-CTL_PROTO(stats_arenas_i_hpa_shard_alloc_j_ps)
-CTL_PROTO(stats_arenas_i_hpa_shard_alloc_j_pages_per_ps)
-CTL_PROTO(stats_arenas_i_hpa_shard_alloc_j_extents_per_ps)
-INDEX_PROTO(stats_arenas_i_hpa_shard_alloc_j)
-
-/*
- * The global HPA shard sets: stats.hpa_shard_sets.<i> for a set's shards added
- * up, and stats.hpa_shard_sets.<i>.shards.<j> for one of them.  Both repeat the
- * HPA leaves of an arena, hpa_sec_*, hpa_shard.* and (with the other mutexes
- * below) the HPA shard's mutexes, so their leaves are generated from one list.
- */
 #define CTL_HPA_SLABS_PROTO_GEN(n)                                             \
 	CTL_PROTO(n##_npageslabs_nonhuge)                                      \
 	CTL_PROTO(n##_npageslabs_huge)                                         \
@@ -392,6 +336,14 @@ INDEX_PROTO(stats_arenas_i_hpa_shard_alloc_j)
 	CTL_PROTO(stats_##n##_hpa_shard_alloc_j_extents_per_ps)                \
 	INDEX_PROTO(stats_##n##_hpa_shard_alloc_j)
 
+CTL_HPA_PROTO_GEN(arenas_i)
+
+/*
+ * The global HPA shard sets: stats.hpa_shard_sets.<i> for a set's shards added
+ * up, and stats.hpa_shard_sets.<i>.shards.<j> for one of them.  Both repeat the
+ * HPA leaves of an arena, hpa_sec_*, hpa_shard.* and (with the other mutexes
+ * below) the HPA shard's mutexes, so their leaves are generated from one list.
+ */
 CTL_PROTO(stats_nhpa_shard_sets)
 CTL_PROTO(stats_hpa_shard_sets_i_size_max)
 CTL_PROTO(stats_hpa_shard_sets_i_nshards)
@@ -430,12 +382,6 @@ CTL_PROTO(stats_arenas_i_tcache_bytes)
 CTL_PROTO(stats_arenas_i_tcache_stashed_bytes)
 CTL_PROTO(stats_arenas_i_resident)
 CTL_PROTO(stats_arenas_i_abandoned_vm)
-CTL_PROTO(stats_arenas_i_hpa_sec_bytes)
-CTL_PROTO(stats_arenas_i_hpa_sec_hits)
-CTL_PROTO(stats_arenas_i_hpa_sec_misses)
-CTL_PROTO(stats_arenas_i_hpa_sec_dalloc_flush)
-CTL_PROTO(stats_arenas_i_hpa_sec_dalloc_noflush)
-CTL_PROTO(stats_arenas_i_hpa_sec_overfills)
 CTL_PROTO(stats_arenas_i_pac_sec_bytes)
 CTL_PROTO(stats_arenas_i_pac_sec_hits)
 CTL_PROTO(stats_arenas_i_pac_sec_misses)
@@ -821,155 +767,6 @@ static const ctl_named_node_t stats_arenas_i_mutexes_node[] = {
 #undef OP
 };
 
-static const ctl_named_node_t stats_arenas_i_hpa_shard_slabs_node[] = {
-    {NAME("npageslabs_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_slabs_npageslabs_nonhuge)},
-    {NAME("npageslabs_huge"),
-        CTL(stats_arenas_i_hpa_shard_slabs_npageslabs_huge)},
-    {NAME("nactive_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_slabs_nactive_nonhuge)},
-    {NAME("nactive_huge"), CTL(stats_arenas_i_hpa_shard_slabs_nactive_huge)},
-    {NAME("ndirty_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_slabs_ndirty_nonhuge)},
-    {NAME("ndirty_huge"), CTL(stats_arenas_i_hpa_shard_slabs_ndirty_huge)}};
-
-static const ctl_named_node_t stats_arenas_i_hpa_shard_full_slabs_node[] = {
-    {NAME("npageslabs_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_full_slabs_npageslabs_nonhuge)},
-    {NAME("npageslabs_huge"),
-        CTL(stats_arenas_i_hpa_shard_full_slabs_npageslabs_huge)},
-    {NAME("nactive_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_full_slabs_nactive_nonhuge)},
-    {NAME("nactive_huge"),
-        CTL(stats_arenas_i_hpa_shard_full_slabs_nactive_huge)},
-    {NAME("ndirty_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_full_slabs_ndirty_nonhuge)},
-    {NAME("ndirty_huge"),
-        CTL(stats_arenas_i_hpa_shard_full_slabs_ndirty_huge)}};
-
-static const ctl_named_node_t stats_arenas_i_hpa_shard_empty_slabs_node[] = {
-    {NAME("npageslabs_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_empty_slabs_npageslabs_nonhuge)},
-    {NAME("npageslabs_huge"),
-        CTL(stats_arenas_i_hpa_shard_empty_slabs_npageslabs_huge)},
-    {NAME("nactive_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_empty_slabs_nactive_nonhuge)},
-    {NAME("nactive_huge"),
-        CTL(stats_arenas_i_hpa_shard_empty_slabs_nactive_huge)},
-    {NAME("ndirty_nonhuge"),
-        CTL(stats_arenas_i_hpa_shard_empty_slabs_ndirty_nonhuge)},
-    {NAME("ndirty_huge"),
-        CTL(stats_arenas_i_hpa_shard_empty_slabs_ndirty_huge)}};
-
-static const ctl_named_node_t stats_arenas_i_hpa_shard_nonfull_slabs_j_node[] =
-    {{NAME("npageslabs_nonhuge"),
-         CTL(stats_arenas_i_hpa_shard_nonfull_slabs_j_npageslabs_nonhuge)},
-        {NAME("npageslabs_huge"),
-            CTL(stats_arenas_i_hpa_shard_nonfull_slabs_j_npageslabs_huge)},
-        {NAME("nactive_nonhuge"),
-            CTL(stats_arenas_i_hpa_shard_nonfull_slabs_j_nactive_nonhuge)},
-        {NAME("nactive_huge"),
-            CTL(stats_arenas_i_hpa_shard_nonfull_slabs_j_nactive_huge)},
-        {NAME("ndirty_nonhuge"),
-            CTL(stats_arenas_i_hpa_shard_nonfull_slabs_j_ndirty_nonhuge)},
-        {NAME("ndirty_huge"),
-            CTL(stats_arenas_i_hpa_shard_nonfull_slabs_j_ndirty_huge)}};
-
-static const ctl_named_node_t
-    super_stats_arenas_i_hpa_shard_nonfull_slabs_j_node[] = {
-        {NAME(""), CHILD(named, stats_arenas_i_hpa_shard_nonfull_slabs_j)}};
-
-static const ctl_indexed_node_t stats_arenas_i_hpa_shard_nonfull_slabs_node[] =
-    {{INDEX(stats_arenas_i_hpa_shard_nonfull_slabs_j)}};
-
-static const ctl_named_node_t stats_arenas_i_hpa_shard_alloc_j_node[] = {
-    {NAME("min_extents"), CTL(stats_arenas_i_hpa_shard_alloc_j_min_extents)},
-    {NAME("max_extents"), CTL(stats_arenas_i_hpa_shard_alloc_j_max_extents)},
-    {NAME("extents"), CTL(stats_arenas_i_hpa_shard_alloc_j_extents)},
-    {NAME("ps"), CTL(stats_arenas_i_hpa_shard_alloc_j_ps)},
-    {NAME("pages_per_ps"), CTL(stats_arenas_i_hpa_shard_alloc_j_pages_per_ps)},
-    {NAME("extents_per_ps"),
-        CTL(stats_arenas_i_hpa_shard_alloc_j_extents_per_ps)}};
-
-static const ctl_named_node_t super_stats_arenas_i_hpa_shard_alloc_j_node[] = {
-    {NAME(""), CHILD(named, stats_arenas_i_hpa_shard_alloc_j)}};
-
-static const ctl_indexed_node_t stats_arenas_i_hpa_shard_alloc_node[] = {
-    {INDEX(stats_arenas_i_hpa_shard_alloc_j)}};
-
-static const ctl_named_node_t stats_arenas_i_hpa_shard_node[] = {
-    {NAME("npageslabs"), CTL(stats_arenas_i_hpa_shard_npageslabs)},
-    {NAME("nactive"), CTL(stats_arenas_i_hpa_shard_nactive)},
-    {NAME("ndirty"), CTL(stats_arenas_i_hpa_shard_ndirty)},
-
-    {NAME("slabs"), CHILD(named, stats_arenas_i_hpa_shard_slabs)},
-
-    {NAME("npurge_passes"), CTL(stats_arenas_i_hpa_shard_npurge_passes)},
-    {NAME("npurges"), CTL(stats_arenas_i_hpa_shard_npurges)},
-    {NAME("nhugifies"), CTL(stats_arenas_i_hpa_shard_nhugifies)},
-    {NAME("nhugify_failures"), CTL(stats_arenas_i_hpa_shard_nhugify_failures)},
-    {NAME("ndehugifies"), CTL(stats_arenas_i_hpa_shard_ndehugifies)},
-
-    {NAME("alloc"), CHILD(indexed, stats_arenas_i_hpa_shard_alloc)},
-
-    {NAME("full_slabs"), CHILD(named, stats_arenas_i_hpa_shard_full_slabs)},
-    {NAME("empty_slabs"), CHILD(named, stats_arenas_i_hpa_shard_empty_slabs)},
-    {NAME("nonfull_slabs"),
-        CHILD(indexed, stats_arenas_i_hpa_shard_nonfull_slabs)}};
-
-static const ctl_named_node_t stats_arenas_i_node[] = {
-    {NAME("nthreads"), CTL(stats_arenas_i_nthreads)},
-    {NAME("uptime"), CTL(stats_arenas_i_uptime)},
-    {NAME("dss"), CTL(stats_arenas_i_dss)},
-    {NAME("dirty_decay_ms"), CTL(stats_arenas_i_dirty_decay_ms)},
-    {NAME("muzzy_decay_ms"), CTL(stats_arenas_i_muzzy_decay_ms)},
-    {NAME("pactive"), CTL(stats_arenas_i_pactive)},
-    {NAME("pdirty"), CTL(stats_arenas_i_pdirty)},
-    {NAME("pmuzzy"), CTL(stats_arenas_i_pmuzzy)},
-    {NAME("mapped"), CTL(stats_arenas_i_mapped)},
-    {NAME("retained"), CTL(stats_arenas_i_retained)},
-    {NAME("pinned"), CTL(stats_arenas_i_pinned)},
-    {NAME("extent_avail"), CTL(stats_arenas_i_extent_avail)},
-    {NAME("dirty_npurge"), CTL(stats_arenas_i_dirty_npurge)},
-    {NAME("dirty_nmadvise"), CTL(stats_arenas_i_dirty_nmadvise)},
-    {NAME("dirty_purged"), CTL(stats_arenas_i_dirty_purged)},
-    {NAME("muzzy_npurge"), CTL(stats_arenas_i_muzzy_npurge)},
-    {NAME("muzzy_nmadvise"), CTL(stats_arenas_i_muzzy_nmadvise)},
-    {NAME("muzzy_purged"), CTL(stats_arenas_i_muzzy_purged)},
-    {NAME("base"), CTL(stats_arenas_i_base)},
-    {NAME("internal"), CTL(stats_arenas_i_internal)},
-    {NAME("metadata_edata"), CTL(stats_arenas_i_metadata_edata)},
-    {NAME("metadata_rtree"), CTL(stats_arenas_i_metadata_rtree)},
-    {NAME("metadata_thp"), CTL(stats_arenas_i_metadata_thp)},
-    {NAME("tcache_bytes"), CTL(stats_arenas_i_tcache_bytes)},
-    {NAME("tcache_stashed_bytes"), CTL(stats_arenas_i_tcache_stashed_bytes)},
-    {NAME("resident"), CTL(stats_arenas_i_resident)},
-    {NAME("abandoned_vm"), CTL(stats_arenas_i_abandoned_vm)},
-    {NAME("hpa_sec_bytes"), CTL(stats_arenas_i_hpa_sec_bytes)},
-    {NAME("hpa_sec_hits"), CTL(stats_arenas_i_hpa_sec_hits)},
-    {NAME("hpa_sec_misses"), CTL(stats_arenas_i_hpa_sec_misses)},
-    {NAME("hpa_sec_dalloc_noflush"),
-        CTL(stats_arenas_i_hpa_sec_dalloc_noflush)},
-    {NAME("hpa_sec_dalloc_flush"), CTL(stats_arenas_i_hpa_sec_dalloc_flush)},
-    {NAME("hpa_sec_overfills"), CTL(stats_arenas_i_hpa_sec_overfills)},
-    {NAME("pac_sec_bytes"), CTL(stats_arenas_i_pac_sec_bytes)},
-    {NAME("pac_sec_hits"), CTL(stats_arenas_i_pac_sec_hits)},
-    {NAME("pac_sec_misses"), CTL(stats_arenas_i_pac_sec_misses)},
-    {NAME("pac_sec_dalloc_noflush"),
-        CTL(stats_arenas_i_pac_sec_dalloc_noflush)},
-    {NAME("pac_sec_dalloc_flush"), CTL(stats_arenas_i_pac_sec_dalloc_flush)},
-    {NAME("small"), CHILD(named, stats_arenas_i_small)},
-    {NAME("large"), CHILD(named, stats_arenas_i_large)},
-    {NAME("bins"), CHILD(indexed, stats_arenas_i_bins)},
-    {NAME("lextents"), CHILD(indexed, stats_arenas_i_lextents)},
-    {NAME("extents"), CHILD(indexed, stats_arenas_i_extents)},
-    {NAME("mutexes"), CHILD(named, stats_arenas_i_mutexes)},
-    {NAME("hpa_shard"), CHILD(named, stats_arenas_i_hpa_shard)}};
-static const ctl_named_node_t super_stats_arenas_i_node[] = {
-    {NAME(""), CHILD(named, stats_arenas_i)}};
-
-static const ctl_indexed_node_t stats_arenas_node[] = {{INDEX(stats_arenas_i)}};
-
 #define CTL_HPA_SLABS_NODE_GEN(n)                                              \
 	static const ctl_named_node_t n##_node[] = {                           \
 	    {NAME("npageslabs_nonhuge"), CTL(n##_npageslabs_nonhuge)},         \
@@ -1030,7 +827,7 @@ static const ctl_indexed_node_t stats_arenas_node[] = {{INDEX(stats_arenas_i)}};
  * The entries of n's node that an arena's node has too: hpa_sec_*, hpa_shard
  * and mutexes, which here has only the HPA shard's mutexes.
  */
-#define CTL_HPA_NODES(n)                                                       \
+#define CTL_HPA_SEC_NODES(n)                                                   \
 	{NAME("hpa_sec_bytes"), CTL(stats_##n##_hpa_sec_bytes)},               \
 	    {NAME("hpa_sec_hits"), CTL(stats_##n##_hpa_sec_hits)},             \
 	    {NAME("hpa_sec_misses"), CTL(stats_##n##_hpa_sec_misses)},         \
@@ -1038,9 +835,64 @@ static const ctl_indexed_node_t stats_arenas_node[] = {{INDEX(stats_arenas_i)}};
 	        CTL(stats_##n##_hpa_sec_dalloc_noflush)},                      \
 	    {NAME("hpa_sec_dalloc_flush"),                                     \
 	        CTL(stats_##n##_hpa_sec_dalloc_flush)},                        \
-	    {NAME("hpa_sec_overfills"), CTL(stats_##n##_hpa_sec_overfills)},   \
-	    {NAME("hpa_shard"), CHILD(named, stats_##n##_hpa_shard)},          \
-	    {NAME("mutexes"), CHILD(named, stats_##n##_mutexes)}
+	{                                                                      \
+		NAME("hpa_sec_overfills"), CTL(stats_##n##_hpa_sec_overfills)  \
+	}
+
+#define CTL_HPA_NODES(n)                                                       \
+	CTL_HPA_SEC_NODES(n),                                                  \
+	    {NAME("hpa_shard"), CHILD(named, stats_##n##_hpa_shard)}, {        \
+		NAME("mutexes"), CHILD(named, stats_##n##_mutexes)             \
+	}
+
+CTL_HPA_SHARD_NODE_GEN(arenas_i)
+
+static const ctl_named_node_t stats_arenas_i_node[] = {
+    {NAME("nthreads"), CTL(stats_arenas_i_nthreads)},
+    {NAME("uptime"), CTL(stats_arenas_i_uptime)},
+    {NAME("dss"), CTL(stats_arenas_i_dss)},
+    {NAME("dirty_decay_ms"), CTL(stats_arenas_i_dirty_decay_ms)},
+    {NAME("muzzy_decay_ms"), CTL(stats_arenas_i_muzzy_decay_ms)},
+    {NAME("pactive"), CTL(stats_arenas_i_pactive)},
+    {NAME("pdirty"), CTL(stats_arenas_i_pdirty)},
+    {NAME("pmuzzy"), CTL(stats_arenas_i_pmuzzy)},
+    {NAME("mapped"), CTL(stats_arenas_i_mapped)},
+    {NAME("retained"), CTL(stats_arenas_i_retained)},
+    {NAME("pinned"), CTL(stats_arenas_i_pinned)},
+    {NAME("extent_avail"), CTL(stats_arenas_i_extent_avail)},
+    {NAME("dirty_npurge"), CTL(stats_arenas_i_dirty_npurge)},
+    {NAME("dirty_nmadvise"), CTL(stats_arenas_i_dirty_nmadvise)},
+    {NAME("dirty_purged"), CTL(stats_arenas_i_dirty_purged)},
+    {NAME("muzzy_npurge"), CTL(stats_arenas_i_muzzy_npurge)},
+    {NAME("muzzy_nmadvise"), CTL(stats_arenas_i_muzzy_nmadvise)},
+    {NAME("muzzy_purged"), CTL(stats_arenas_i_muzzy_purged)},
+    {NAME("base"), CTL(stats_arenas_i_base)},
+    {NAME("internal"), CTL(stats_arenas_i_internal)},
+    {NAME("metadata_edata"), CTL(stats_arenas_i_metadata_edata)},
+    {NAME("metadata_rtree"), CTL(stats_arenas_i_metadata_rtree)},
+    {NAME("metadata_thp"), CTL(stats_arenas_i_metadata_thp)},
+    {NAME("tcache_bytes"), CTL(stats_arenas_i_tcache_bytes)},
+    {NAME("tcache_stashed_bytes"), CTL(stats_arenas_i_tcache_stashed_bytes)},
+    {NAME("resident"), CTL(stats_arenas_i_resident)},
+    {NAME("abandoned_vm"), CTL(stats_arenas_i_abandoned_vm)},
+    CTL_HPA_SEC_NODES(arenas_i),
+    {NAME("pac_sec_bytes"), CTL(stats_arenas_i_pac_sec_bytes)},
+    {NAME("pac_sec_hits"), CTL(stats_arenas_i_pac_sec_hits)},
+    {NAME("pac_sec_misses"), CTL(stats_arenas_i_pac_sec_misses)},
+    {NAME("pac_sec_dalloc_noflush"),
+        CTL(stats_arenas_i_pac_sec_dalloc_noflush)},
+    {NAME("pac_sec_dalloc_flush"), CTL(stats_arenas_i_pac_sec_dalloc_flush)},
+    {NAME("small"), CHILD(named, stats_arenas_i_small)},
+    {NAME("large"), CHILD(named, stats_arenas_i_large)},
+    {NAME("bins"), CHILD(indexed, stats_arenas_i_bins)},
+    {NAME("lextents"), CHILD(indexed, stats_arenas_i_lextents)},
+    {NAME("extents"), CHILD(indexed, stats_arenas_i_extents)},
+    {NAME("mutexes"), CHILD(named, stats_arenas_i_mutexes)},
+    {NAME("hpa_shard"), CHILD(named, stats_arenas_i_hpa_shard)}};
+static const ctl_named_node_t super_stats_arenas_i_node[] = {
+    {NAME(""), CHILD(named, stats_arenas_i)}};
+
+static const ctl_indexed_node_t stats_arenas_node[] = {{INDEX(stats_arenas_i)}};
 
 #define OP(mtx) MUTEX_PROF_DATA_NODE(hpa_shard_sets_i_shards_j_mutexes_##mtx)
 MUTEX_PROF_HPA_SHARD_MUTEXES
@@ -1089,6 +941,7 @@ static const ctl_named_node_t super_stats_hpa_shard_sets_i_node[] = {
 static const ctl_indexed_node_t stats_hpa_shard_sets_node[] = {
     {INDEX(stats_hpa_shard_sets_i)}};
 #undef CTL_HPA_NODES
+#undef CTL_HPA_SEC_NODES
 #undef CTL_HPA_SHARD_NODE_GEN
 #undef CTL_HPA_SLABS_NODE_GEN
 
@@ -1155,6 +1008,18 @@ static const ctl_named_node_t experimental_node[] = {
     {NAME("prof_nmissed"), CTL(experimental_prof_nmissed)},
     {NAME("prof_bytes_missed"), CTL(experimental_prof_bytes_missed)}};
 
+static const ctl_named_node_t hpa_shard_sets_i_node[] = {
+    {NAME("size_min"), CTL(hpa_shard_sets_i_size_min)},
+    {NAME("size_max"), CTL(hpa_shard_sets_i_size_max)},
+    {NAME("nshards"), CTL(hpa_shard_sets_i_nshards)}};
+static const ctl_named_node_t super_hpa_shard_sets_i_node[] = {
+    {NAME(""), CHILD(named, hpa_shard_sets_i)}};
+static const ctl_indexed_node_t hpa_shard_sets_node[] = {
+    {INDEX(hpa_shard_sets_i)}};
+static const ctl_named_node_t hpa_node[] = {
+    {NAME("nshard_sets"), CTL(hpa_nshard_sets)},
+    {NAME("shard_sets"), CHILD(indexed, hpa_shard_sets)}};
+
 static const ctl_named_node_t root_node[] = {{NAME("version"), CTL(version)},
     {NAME("epoch"), CTL(epoch)},
     {NAME("background_thread"), CTL(background_thread)},
@@ -1162,7 +1027,7 @@ static const ctl_named_node_t root_node[] = {{NAME("version"), CTL(version)},
     {NAME("timer_scale"), CTL(timer_scale)},
     {NAME("thread"), CHILD(named, thread)},
     {NAME("config"), CHILD(named, config)}, {NAME("opt"), CHILD(named, opt)},
-    {NAME("tcache"), CHILD(named, tcache)},
+    {NAME("tcache"), CHILD(named, tcache)}, {NAME("hpa"), CHILD(named, hpa)},
     {NAME("arena"), CHILD(indexed, arena)},
     {NAME("arenas"), CHILD(named, arenas)}, {NAME("prof"), CHILD(named, prof)},
     {NAME("stats"), CHILD(named, stats)},
@@ -1617,33 +1482,23 @@ ctl_background_thread_stats_read(tsdn_t *tsdn) {
 
 /*
  * Records the global HPA shard sets, if booted, in the shape they were booted
- * with: a record per set and one per shard, created or not, so that
- * refreshing them allocates nothing.  Returns true on OOM.
+ * with.  Shard records are allocated with their live shards, so refreshing
+ * them allocates nothing.  Returns true on OOM.
  */
 static bool
 ctl_hpa_shard_sets_init(tsdn_t *tsdn, const hpa_shard_sets_t *sets) {
 	if (ctl_stats->hpa_shard_sets != NULL || sets->nsets == 0) {
 		return false;
 	}
-	size_t nslots = 0;
-	for (unsigned i = 0; i < sets->nsets; i++) {
-		nslots += sets->sets[i].nshards;
-	}
-	/* The records of the sets, followed by those of their shards. */
 	ctl_hpa_shard_set_t *csets = (ctl_hpa_shard_set_t *)base_alloc(tsdn,
-	    b0get(),
-	    sets->nsets * sizeof(ctl_hpa_shard_set_t)
-	        + nslots * sizeof(ctl_hpa_shard_t),
-	    QUANTUM);
+	    b0get(), sets->nsets * sizeof(ctl_hpa_shard_set_t), QUANTUM);
 	if (csets == NULL) {
 		return true;
 	}
-	ctl_hpa_shard_t *slots = (ctl_hpa_shard_t *)&csets[sets->nsets];
 	for (unsigned i = 0; i < sets->nsets; i++) {
 		csets[i].size_max = sets->sets[i].size_max;
 		csets[i].nshards = sets->sets[i].nshards;
-		csets[i].shards = slots;
-		slots += sets->sets[i].nshards;
+		csets[i].shards = sets->sets[i].shards;
 	}
 	ctl_stats->hpa_shard_sets = csets;
 	ctl_stats->nhpa_shard_sets = sets->nsets;
@@ -1662,16 +1517,17 @@ ctl_hpa_stats_accum(ctl_hpa_stats_t *dst, ctl_hpa_stats_t *src) {
 /*
  * Reads shard j of shard_set into its record, and adds it to the total of cset,
  * the shard set's record.  A shard that has not been created is skipped:
- * created shards are never destroyed, so its record has never been written and
- * still reads as zeroes, as ctl_hpa_shard_sets_init() allocated it.
+ * created shards are never destroyed, so every existing record remains valid.
  */
 static void
 ctl_hpa_shard_refresh(tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned j,
     ctl_hpa_shard_set_t *cset) {
-	if (atomic_load_p(&shard_set->shards[j], ATOMIC_ACQUIRE) == NULL) {
+	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
+	    &shard_set->shards[j], ATOMIC_ACQUIRE);
+	if (shard == NULL) {
 		return;
 	}
-	ctl_hpa_shard_t *cshard = &cset->shards[j];
+	ctl_hpa_shard_t *cshard = ctl_hpa_shard_record(shard);
 	memset(&cshard->stats, 0, sizeof(cshard->stats));
 	cshard->initialized = !hpa_shard_set_shard_stats_merge(tsdn, shard_set,
 	    j, &cshard->stats.hpastats, cshard->stats.mutex_prof_data);
@@ -1729,9 +1585,12 @@ ctl_hpa_shard_set(size_t i) {
 /* Shard j of set i, whose statistics are zeroes if not created yet. */
 static ctl_hpa_shard_t *
 ctl_hpa_shard(size_t i, size_t j) {
+	static ctl_hpa_shard_t empty;
 	ctl_hpa_shard_set_t *cset = ctl_hpa_shard_set(i);
 	assert(j < cset->nshards);
-	return &cset->shards[j];
+	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
+	    &cset->shards[j], ATOMIC_ACQUIRE);
+	return shard == NULL ? &empty : ctl_hpa_shard_record(shard);
 }
 
 static void
@@ -2614,6 +2473,22 @@ CTL_RO_NL_GEN(opt_hpa_sec_nshards, opt_hpa_sec_opts.nshards, size_t)
 CTL_RO_NL_GEN(opt_hpa_sec_max_alloc, opt_hpa_sec_opts.max_alloc, size_t)
 CTL_RO_NL_GEN(opt_hpa_sec_max_bytes, opt_hpa_sec_opts.max_bytes, size_t)
 CTL_RO_NL_GEN(opt_hpa_shard_sets, opt_hpa_shard_sets, bool)
+
+CTL_RO_NL_GEN(hpa_nshard_sets, hpa_shard_sets_global.nsets, unsigned)
+CTL_RO_NL_GEN(hpa_shard_sets_i_size_min,
+    mib[2] == 0 ? 1 : hpa_shard_sets_global.sets[mib[2] - 1].size_max + 1,
+    size_t)
+CTL_RO_NL_GEN(hpa_shard_sets_i_size_max,
+    hpa_shard_sets_global.sets[mib[2]].size_max, size_t)
+CTL_RO_NL_GEN(hpa_shard_sets_i_nshards,
+    hpa_shard_sets_global.sets[mib[2]].nshards, unsigned)
+
+static const ctl_named_node_t *
+hpa_shard_sets_i_index(
+    tsdn_t *tsdn, const size_t *mib, size_t miblen, size_t i) {
+	return i < hpa_shard_sets_global.nsets ? super_hpa_shard_sets_i_node
+	                                       : NULL;
+}
 CTL_RO_NL_GEN(opt_experimental_pac_sec_nshards,
     opt_pac_sec_opts.nshards, size_t)
 CTL_RO_NL_GEN(opt_experimental_pac_sec_max_alloc,
@@ -2966,6 +2841,20 @@ thread_prof_active_ctl(tsd_t *tsd, const size_t *mib, size_t miblen, void *oldp,
 	return ret;
 }
 
+/*
+ * Purges the shard as much as possible, notifying the background thread that
+ * drives the HPA pages the flush left dirty.
+ */
+static void
+ctl_pa_shard_purge(tsdn_t *tsdn, pa_shard_t *shard) {
+	pa_deferred_work_t deferred_work_generated = pa_shard_flush(
+	    tsdn, shard, /* all */ true);
+	if (deferred_work_generated) {
+		pa_shard_handle_deferred_work(
+		    tsdn, shard, deferred_work_generated);
+	}
+}
+
 static int
 thread_idle_ctl(tsd_t *tsd, const size_t *mib, size_t miblen, void *oldp,
     size_t *oldlenp, void *newp, size_t newlen) {
@@ -2985,7 +2874,7 @@ thread_idle_ctl(tsd_t *tsd, const size_t *mib, size_t miblen, void *oldp,
 	if (opt_narenas > ncpus * 2) {
 		arena_t *arena = arena_choose(tsd, NULL);
 		if (arena != NULL) {
-			pa_shard_flush(tsd_tsdn(tsd), &arena->pa_shard, true);
+			ctl_pa_shard_purge(tsd_tsdn(tsd), &arena->pa_shard);
 		}
 		/*
 		 * The missing arena case is not actually an error; a thread
@@ -3108,8 +2997,7 @@ arena_i_decay(tsdn_t *tsdn, unsigned arena_ind, bool all) {
 	for (unsigned i = 0; i < count; i++) {
 		if (tarenas[i] != NULL) {
 			if (all) {
-				pa_shard_flush(tsdn, &tarenas[i]->pa_shard,
-				    true);
+				ctl_pa_shard_purge(tsdn, &tarenas[i]->pa_shard);
 			} else {
 				pa_shard_do_deferred_work(
 				    tsdn, &tarenas[i]->pa_shard, false);
@@ -3120,8 +3008,9 @@ arena_i_decay(tsdn_t *tsdn, unsigned arena_ind, bool all) {
 	 * An arena's purge leaves alone the HPA shard sets, which other arenas
 	 * share; purging all arenas flushes them as it does arenas' own shards.
 	 */
-	if (decay_all && all) {
-		hpa_shard_sets_flush(tsdn, &hpa_shard_sets_global);
+	if (decay_all && all
+	    && hpa_shard_sets_flush(tsdn, &hpa_shard_sets_global)) {
+		pa_wake_bg_on_hpa_sets_deferred(tsdn);
 	}
 }
 
@@ -4197,19 +4086,6 @@ CTL_RO_CGEN(config_stats, stats_arenas_i_abandoned_vm,
         ATOMIC_RELAXED),
     size_t)
 
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_sec_bytes,
-    arenas_i(mib[2])->astats->hpastats.secstats.bytes, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_sec_hits,
-    arenas_i(mib[2])->astats->hpastats.secstats.total.nhits, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_sec_misses,
-    arenas_i(mib[2])->astats->hpastats.secstats.total.nmisses, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_sec_dalloc_flush,
-    arenas_i(mib[2])->astats->hpastats.secstats.total.ndalloc_flush, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_sec_dalloc_noflush,
-    arenas_i(mib[2])->astats->hpastats.secstats.total.ndalloc_noflush, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_sec_overfills,
-    arenas_i(mib[2])->astats->hpastats.secstats.total.noverfills, size_t)
-
 CTL_RO_CGEN(config_stats, stats_arenas_i_pac_sec_bytes,
     arenas_i(mib[2])->astats->astats.pa_shard_stats.pac_stats
 	.pac_sec_stats.bytes,
@@ -4360,10 +4236,10 @@ stats_mutexes_reset_ctl(tsd_t *tsd, const size_t *mib, size_t miblen,
 		MUTEX_PROF_RESET(arena->cache_bin_array_descriptor_ql_mtx);
 		MUTEX_PROF_RESET(arena->base->mtx);
 		sec_mutex_stats_reset(tsdn, &arena->pa_shard.pac.sec);
-		if (arena->pa_shard.ever_used_hpa) {
-			MUTEX_PROF_RESET(arena->pa_shard.hpa.mtx);
-			MUTEX_PROF_RESET(arena->pa_shard.hpa.grow_mtx);
-			sec_mutex_stats_reset(tsdn, &arena->pa_shard.hpa.sec);
+		if (arena->pa_shard.hpa != NULL) {
+			MUTEX_PROF_RESET(arena->pa_shard.hpa->mtx);
+			MUTEX_PROF_RESET(arena->pa_shard.hpa->grow_mtx);
+			sec_mutex_stats_reset(tsdn, &arena->pa_shard.hpa->sec);
 		}
 
 		for (szind_t j = 0; j < SC_NBINS; j++) {
@@ -4457,168 +4333,6 @@ stats_arenas_i_extents_j_index(
 	return super_stats_arenas_i_extents_j_node;
 }
 
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_npageslabs,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.merged.npageslabs, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_nactive,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.merged.nactive, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_ndirty,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.merged.ndirty, size_t)
-
-/* Nonhuge slabs */
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_slabs_npageslabs_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.slabs[0].npageslabs, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_slabs_nactive_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.slabs[0].nactive, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_slabs_ndirty_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.slabs[0].ndirty, size_t)
-
-/* Huge slabs */
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_slabs_npageslabs_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.slabs[1].npageslabs, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_slabs_nactive_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.slabs[1].nactive, size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_slabs_ndirty_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.slabs[1].ndirty, size_t)
-
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_npurge_passes,
-    arenas_i(mib[2])->astats->hpastats.nonderived_stats.npurge_passes,
-    uint64_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_npurges,
-    arenas_i(mib[2])->astats->hpastats.nonderived_stats.npurges, uint64_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_nhugifies,
-    arenas_i(mib[2])->astats->hpastats.nonderived_stats.nhugifies, uint64_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_nhugify_failures,
-    arenas_i(mib[2])->astats->hpastats.nonderived_stats.nhugify_failures,
-    uint64_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_ndehugifies,
-    arenas_i(mib[2])->astats->hpastats.nonderived_stats.ndehugifies, uint64_t)
-
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_alloc_j_min_extents,
-    arenas_i(mib[2])
-        ->astats->hpastats.nonderived_stats.hpa_alloc_min_extents[mib[5]],
-    uint64_t);
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_alloc_j_max_extents,
-    arenas_i(mib[2])
-        ->astats->hpastats.nonderived_stats.hpa_alloc_max_extents[mib[5]],
-    uint64_t);
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_alloc_j_extents,
-    arenas_i(mib[2])
-        ->astats->hpastats.nonderived_stats.hpa_alloc_extents[mib[5]],
-    uint64_t);
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_alloc_j_ps,
-    arenas_i(mib[2])->astats->hpastats.nonderived_stats.hpa_alloc_ps[mib[5]],
-    uint64_t);
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_alloc_j_pages_per_ps,
-    arenas_i(mib[2])
-        ->astats->hpastats.nonderived_stats.hpa_alloc_pages_per_ps[mib[5]],
-    uint64_t);
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_alloc_j_extents_per_ps,
-    arenas_i(mib[2])
-        ->astats->hpastats.nonderived_stats.hpa_alloc_extents_per_ps[mib[5]],
-    uint64_t);
-
-/* Full, nonhuge */
-CTL_RO_CGEN(config_stats,
-    stats_arenas_i_hpa_shard_full_slabs_npageslabs_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.full_slabs[0].npageslabs,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_full_slabs_nactive_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.full_slabs[0].nactive,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_full_slabs_ndirty_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.full_slabs[0].ndirty,
-    size_t)
-
-/* Full, huge */
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_full_slabs_npageslabs_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.full_slabs[1].npageslabs,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_full_slabs_nactive_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.full_slabs[1].nactive,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_full_slabs_ndirty_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.full_slabs[1].ndirty,
-    size_t)
-
-/* Empty, nonhuge */
-CTL_RO_CGEN(config_stats,
-    stats_arenas_i_hpa_shard_empty_slabs_npageslabs_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.empty_slabs[0].npageslabs,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_empty_slabs_nactive_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.empty_slabs[0].nactive,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_empty_slabs_ndirty_nonhuge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.empty_slabs[0].ndirty,
-    size_t)
-
-/* Empty, huge */
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_empty_slabs_npageslabs_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.empty_slabs[1].npageslabs,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_empty_slabs_nactive_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.empty_slabs[1].nactive,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_empty_slabs_ndirty_huge,
-    arenas_i(mib[2])->astats->hpastats.psset_stats.empty_slabs[1].ndirty,
-    size_t)
-
-/* Nonfull, nonhuge */
-CTL_RO_CGEN(config_stats,
-    stats_arenas_i_hpa_shard_nonfull_slabs_j_npageslabs_nonhuge,
-    arenas_i(mib[2])
-        ->astats->hpastats.psset_stats.nonfull_slabs[mib[5]][0]
-        .npageslabs,
-    size_t)
-CTL_RO_CGEN(config_stats,
-    stats_arenas_i_hpa_shard_nonfull_slabs_j_nactive_nonhuge,
-    arenas_i(mib[2])
-        ->astats->hpastats.psset_stats.nonfull_slabs[mib[5]][0]
-        .nactive,
-    size_t)
-CTL_RO_CGEN(config_stats,
-    stats_arenas_i_hpa_shard_nonfull_slabs_j_ndirty_nonhuge,
-    arenas_i(mib[2])
-        ->astats->hpastats.psset_stats.nonfull_slabs[mib[5]][0]
-        .ndirty,
-    size_t)
-
-/* Nonfull, huge */
-CTL_RO_CGEN(config_stats,
-    stats_arenas_i_hpa_shard_nonfull_slabs_j_npageslabs_huge,
-    arenas_i(mib[2])
-        ->astats->hpastats.psset_stats.nonfull_slabs[mib[5]][1]
-        .npageslabs,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_nonfull_slabs_j_nactive_huge,
-    arenas_i(mib[2])
-        ->astats->hpastats.psset_stats.nonfull_slabs[mib[5]][1]
-        .nactive,
-    size_t)
-CTL_RO_CGEN(config_stats, stats_arenas_i_hpa_shard_nonfull_slabs_j_ndirty_huge,
-    arenas_i(mib[2])
-        ->astats->hpastats.psset_stats.nonfull_slabs[mib[5]][1]
-        .ndirty,
-    size_t)
-
-static const ctl_named_node_t *
-stats_arenas_i_hpa_shard_nonfull_slabs_j_index(
-    tsdn_t *tsdn, const size_t *mib, size_t miblen, size_t j) {
-	if (j >= PSSET_NPSIZES) {
-		return NULL;
-	}
-	return super_stats_arenas_i_hpa_shard_nonfull_slabs_j_node;
-}
-
-static const ctl_named_node_t *
-stats_arenas_i_hpa_shard_alloc_j_index(
-    tsdn_t *tsdn, const size_t *mib, size_t miblen, size_t j) {
-	if (j > SEC_MAX_NALLOCS) {
-		return NULL;
-	}
-	return super_stats_arenas_i_hpa_shard_alloc_j_node;
-}
-
 #define CTL_HPA_SLABS_GEN(n, slabs)                                            \
 	CTL_RO_CGEN(config_stats, n##_npageslabs_nonhuge,                      \
 	    (slabs)[0].npageslabs, size_t)                                     \
@@ -4701,6 +4415,8 @@ stats_arenas_i_hpa_shard_alloc_j_index(
 		}                                                              \
 		return super_stats_##n##_hpa_shard_alloc_j_node;               \
 	}
+
+CTL_HPA_GEN(arenas_i, arenas_i(mib[2])->astats->hpastats, mib[5])
 
 CTL_RO_CGEN(
     config_stats, stats_nhpa_shard_sets, ctl_stats->nhpa_shard_sets, unsigned)

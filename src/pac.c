@@ -154,7 +154,7 @@ pac_alloc_retained_batched_size(size_t size) {
 
 static edata_t *
 pac_alloc_real(tsdn_t *tsdn, pac_t *pac, ehooks_t *ehooks, size_t size,
-    size_t alignment, bool zero, bool guarded) {
+    size_t alignment, bool zero, bool guarded, bool *deferred_work_generated) {
 	assert(!guarded || alignment <= PAGE);
 	size_t newly_mapped_size = 0;
 
@@ -240,7 +240,12 @@ pac_alloc_real(tsdn_t *tsdn, pac_t *pac, ehooks_t *ehooks, size_t size,
 				pac_record_grown(tsdn, pac, ehooks, edata);
 				edata = NULL;
 			} else {
+				bool pinned = edata_pinned_get(trail);
 				pac_ecache_dalloc(tsdn, pac, ehooks, trail);
+				if (!pinned) {
+					/* New dirty pages to decay. */
+					*deferred_work_generated = true;
+				}
 			}
 		}
 
@@ -268,7 +273,8 @@ pac_alloc_real(tsdn_t *tsdn, pac_t *pac, ehooks_t *ehooks, size_t size,
 
 static edata_t *
 pac_alloc_new_guarded(tsdn_t *tsdn, pac_t *pac, ehooks_t *ehooks, size_t size,
-    size_t alignment, bool zero, bool frequent_reuse) {
+    size_t alignment, bool zero, bool frequent_reuse,
+    bool *deferred_work_generated) {
 	assert(alignment <= PAGE);
 
 	edata_t *edata;
@@ -279,7 +285,8 @@ pac_alloc_new_guarded(tsdn_t *tsdn, pac_t *pac, ehooks_t *ehooks, size_t size,
 		size_t size_with_guards = san_two_side_guarded_sz(size);
 		/* Alloc a non-guarded extent first.*/
 		edata = pac_alloc_real(tsdn, pac, ehooks, size_with_guards,
-		    /* alignment */ PAGE, zero, /* guarded */ false);
+		    /* alignment */ PAGE, zero, /* guarded */ false,
+		    deferred_work_generated);
 		if (edata != NULL) {
 			/* Add guards around it. */
 			assert(edata_size_get(edata) == size_with_guards);
@@ -307,13 +314,13 @@ pac_alloc(tsdn_t *tsdn, pac_t *pac, size_t size, size_t alignment,
 	 * for such allocations would always return NULL.
 	 * */
 	if (!guarded || frequent_reuse) {
-		edata = pac_alloc_real(
-		    tsdn, pac, ehooks, size, alignment, zero, guarded);
+		edata = pac_alloc_real(tsdn, pac, ehooks, size, alignment, zero,
+		    guarded, deferred_work_generated);
 	}
 	if (edata == NULL && guarded) {
 		/* No cached guarded extents; creating a new one. */
-		edata = pac_alloc_new_guarded(
-		    tsdn, pac, ehooks, size, alignment, zero, frequent_reuse);
+		edata = pac_alloc_new_guarded(tsdn, pac, ehooks, size,
+		    alignment, zero, frequent_reuse, deferred_work_generated);
 	}
 
 	return edata;

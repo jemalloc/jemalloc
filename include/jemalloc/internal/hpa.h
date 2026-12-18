@@ -235,8 +235,11 @@ void hpa_shard_stats_merge(
  */
 void hpa_shard_disable(tsdn_t *tsdn, hpa_shard_t *shard);
 void hpa_shard_destroy(tsdn_t *tsdn, hpa_shard_t *shard);
-/* Flush caches that shard may be using */
-void hpa_shard_flush(tsdn_t *tsdn, hpa_shard_t *shard);
+/*
+ * Flush caches that shard may be using.  Returns whether the shard has
+ * deferred work after the flush.
+ */
+bool hpa_shard_flush(tsdn_t *tsdn, hpa_shard_t *shard);
 
 void hpa_shard_set_deferral_allowed(
     tsdn_t *tsdn, hpa_shard_t *shard, bool deferral_allowed);

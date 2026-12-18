@@ -52,7 +52,7 @@ pa_shard_init(tsdn_t *tsdn, pa_shard_t *shard, pa_central_t *central,
 
 	shard->ind = ind;
 
-	shard->ever_used_hpa = false;
+	shard->hpa = NULL;
 	atomic_store_b(&shard->use_hpa, false, ATOMIC_RELAXED);
 
 	atomic_store_zu(&shard->nactive, 0, ATOMIC_RELAXED);
@@ -69,14 +69,17 @@ pa_shard_init(tsdn_t *tsdn, pa_shard_t *shard, pa_central_t *central,
 }
 
 bool
-pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
+pa_shard_enable_own_hpa(tsdn_t *tsdn, pa_shard_t *shard,
     const hpa_shard_opts_t *hpa_opts, const sec_opts_t *hpa_sec_opts) {
-	if (hpa_shard_init(tsdn, &shard->hpa, &shard->central->hpa,
+	assert(shard->hpa == NULL);
+	hpa_shard_t *hpa = (hpa_shard_t *)base_alloc(
+	    tsdn, shard->base, sizeof(hpa_shard_t), CACHELINE);
+	if (hpa == NULL || hpa_shard_init(tsdn, hpa, &shard->central->hpa,
 	        shard->emap, shard->base, &shard->edata_cache, shard->ind,
 	        hpa_opts, hpa_sec_opts)) {
 		return true;
 	}
-	shard->ever_used_hpa = true;
+	shard->hpa = hpa;
 	/*
 	 * ATOMIC_RELEASE: hpa must be initialized before use_hpa is seen on,
 	 * as for arena 0 without the HPA shard sets, enabled while other
@@ -89,11 +92,11 @@ pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
 
 /*
  * The non-atomic hpa_shard_sets_global.initialized is safe to read: every
- * caller either sees use_hpa on first (pa_alloc(), pa_shard_uses_own_hpa()),
- * whose ATOMIC_ACQUIRE pairs with the ATOMIC_RELEASE store that turned it on
- * after the boot; or creates an arena after the boot (arena_new(), except for
- * arena 0, created before it by the booting thread); or tolerates either
- * value (the background thread wake in pa_shard_handle_deferred_work()).
+ * caller either sees use_hpa on first (pa_alloc()), whose ATOMIC_ACQUIRE
+ * pairs with the ATOMIC_RELEASE store that turned it on after the boot; or
+ * creates an arena after the boot (arena_new(), pa_shard_enable_hpa_sets(),
+ * except for arena 0, set up by the booting thread); or follows HPA work on
+ * an extent whose allocation saw use_hpa on (pa_shard_handle_deferred_work()).
  */
 bool
 pa_shard_on_hpa_sets(pa_shard_t *shard) {
@@ -104,12 +107,12 @@ pa_shard_on_hpa_sets(pa_shard_t *shard) {
 void
 pa_shard_enable_hpa_sets(pa_shard_t *shard) {
 	assert(pa_shard_on_hpa_sets(shard));
-	assert(!shard->ever_used_hpa);
+	assert(shard->hpa == NULL);
 	/*
 	 * ATOMIC_RELEASE: the sets must be booted before use_hpa is seen on.
 	 * Else a thread allocating from arena 0 before malloc_init is done
-	 * could see use_hpa but not the booted sets, and wrongly use arena 0's
-	 * own HPA shard, which is never initialized.
+	 * could see use_hpa on and route through sets it sees only partly
+	 * booted.
 	 */
 	atomic_store_b(&shard->use_hpa, true, ATOMIC_RELEASE);
 }
@@ -117,8 +120,8 @@ pa_shard_enable_hpa_sets(pa_shard_t *shard) {
 void
 pa_shard_disable_hpa(tsdn_t *tsdn, pa_shard_t *shard) {
 	atomic_store_b(&shard->use_hpa, false, ATOMIC_RELAXED);
-	if (shard->ever_used_hpa) {
-		hpa_shard_disable(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_disable(tsdn, shard->hpa);
 	}
 }
 
@@ -128,11 +131,12 @@ pa_shard_reset(tsdn_t *tsdn, pa_shard_t *shard) {
 	pa_shard_flush(tsdn, shard, /* all */ false);
 }
 
-void
+pa_deferred_work_t
 pa_shard_flush(tsdn_t *tsdn, pa_shard_t *shard, bool all) {
+	pa_deferred_work_t deferred_work_generated = 0;
 	pac_sec_flush(tsdn, &shard->pac);
-	if (shard->ever_used_hpa) {
-		hpa_shard_flush(tsdn, &shard->hpa);
+	if (shard->hpa != NULL && hpa_shard_flush(tsdn, shard->hpa)) {
+		deferred_work_generated |= PA_DEFERRED_WORK_HPA;
 	}
 	if (all) {
 		pac_decay_all_now(tsdn, &shard->pac, extent_state_dirty);
@@ -140,6 +144,7 @@ pa_shard_flush(tsdn_t *tsdn, pa_shard_t *shard, bool all) {
 			pac_decay_all_now(tsdn, &shard->pac, extent_state_muzzy);
 		}
 	}
+	return deferred_work_generated;
 }
 
 /*
@@ -154,22 +159,37 @@ pa_shard_uses_hpa(pa_shard_t *shard) {
 /* Whether the shard uses the HPA through its own hpa. */
 static bool
 pa_shard_uses_own_hpa(pa_shard_t *shard) {
-	return pa_shard_uses_hpa(shard) && shard->ever_used_hpa
-	    && !pa_shard_on_hpa_sets(shard);
+	return pa_shard_uses_hpa(shard) && shard->hpa != NULL;
 }
 
 void
 pa_shard_destroy(tsdn_t *tsdn, pa_shard_t *shard) {
 	pac_destroy(tsdn, &shard->pac);
-	if (shard->ever_used_hpa) {
-		hpa_shard_destroy(tsdn, &shard->hpa);
+	if (shard->hpa != NULL) {
+		hpa_shard_destroy(tsdn, shard->hpa);
 	}
+}
+
+/* Records that component reported deferred work, if it did. */
+static void
+pa_deferred_work_add(pa_deferred_work_t *deferred_work_generated,
+    pa_deferred_work_t component, bool generated) {
+	if (generated) {
+		*deferred_work_generated |= component;
+	}
+}
+
+/* The component an extent belongs to, for pa_deferred_work_add(). */
+static pa_deferred_work_t
+pa_deferred_work_component(const edata_t *edata) {
+	return edata_pai_get(edata) == EXTENT_PAI_HPA ? PA_DEFERRED_WORK_HPA
+	                                              : PA_DEFERRED_WORK_PAC;
 }
 
 edata_t *
 pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
     size_t alignment, bool slab, bool zero, bool guarded,
-    bool *deferred_work_generated) {
+    pa_deferred_work_t *deferred_work_generated) {
 	witness_assert_depth_to_rank(
 	    tsdn_witness_tsdp_get(tsdn), WITNESS_RANK_CORE, 0);
 	/* Suppress spurious warning from static analysis */
@@ -189,11 +209,14 @@ pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
 			hpa = hpa_route(
 			    tsdn, &hpa_shard_sets_global, usize, shard->ind);
 		} else {
-			hpa = &shard->hpa;
+			hpa = shard->hpa;
 		}
 		if (hpa != NULL) {
+			bool generated = false;
 			edata = hpa_alloc(tsdn, hpa, size, alignment, zero,
-			    /* guarded */ false, slab, deferred_work_generated);
+			    /* guarded */ false, slab, &generated);
+			pa_deferred_work_add(deferred_work_generated,
+			    PA_DEFERRED_WORK_HPA, generated);
 		}
 	}
 	/*
@@ -201,8 +224,11 @@ pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
 	 * allocation request.
 	 */
 	if (edata == NULL) {
+		bool generated = false;
 		edata = pac_alloc(tsdn, &shard->pac, size, alignment, zero,
-		    guarded, slab, deferred_work_generated);
+		    guarded, slab, &generated);
+		pa_deferred_work_add(
+		    deferred_work_generated, PA_DEFERRED_WORK_PAC, generated);
 	}
 	if (edata != NULL) {
 		assert(edata_size_get(edata) == size);
@@ -228,7 +254,8 @@ pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
 
 bool
 pa_expand(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
-    size_t new_size, szind_t szind, bool zero, bool *deferred_work_generated) {
+    size_t new_size, szind_t szind, bool zero,
+    pa_deferred_work_t *deferred_work_generated) {
 	assert(new_size > old_size);
 	assert(edata_size_get(edata) == old_size);
 	assert((new_size & PAGE_MASK) == 0);
@@ -238,6 +265,7 @@ pa_expand(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 	size_t expand_amount = new_size - old_size;
 
 	bool error;
+	bool generated = false;
 	if (edata_pai_get(edata) == EXTENT_PAI_HPA) {
 		/*
 		 * No new HPA pages once the HPA is disabled.  The extent's
@@ -245,15 +273,16 @@ pa_expand(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 		 */
 		error = !pa_shard_uses_hpa(shard)
 		    || hpa_expand(tsdn, hpdata_shard_get(edata_ps_get(edata)),
-		        edata, old_size, new_size, zero,
-		        deferred_work_generated);
+		        edata, old_size, new_size, zero, &generated);
 	} else {
 		error = pac_expand(tsdn, &shard->pac, edata, old_size, new_size,
-		    zero, deferred_work_generated);
+		    zero, &generated);
 	}
 	if (error) {
 		return true;
 	}
+	pa_deferred_work_add(deferred_work_generated,
+	    pa_deferred_work_component(edata), generated);
 
 	pa_nactive_add(shard, expand_amount >> LG_PAGE);
 	edata_szind_set(edata, szind);
@@ -263,7 +292,8 @@ pa_expand(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 
 bool
 pa_shrink(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
-    size_t new_size, szind_t szind, bool *deferred_work_generated) {
+    size_t new_size, szind_t szind,
+    pa_deferred_work_t *deferred_work_generated) {
 	assert(new_size < old_size);
 	assert(edata_size_get(edata) == old_size);
 	assert((new_size & PAGE_MASK) == 0);
@@ -272,13 +302,16 @@ pa_shrink(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 	}
 	size_t shrink_amount = old_size - new_size;
 
+	bool generated = false;
 	if (edata_pai_get(edata) == EXTENT_PAI_HPA) {
 		hpa_shrink(tsdn, hpdata_shard_get(edata_ps_get(edata)), edata,
-		    old_size, new_size, deferred_work_generated);
+		    old_size, new_size, &generated);
 	} else if (pac_shrink(tsdn, &shard->pac, edata, old_size, new_size,
-	               deferred_work_generated)) {
+	               &generated)) {
 		return true;
 	}
+	pa_deferred_work_add(deferred_work_generated,
+	    pa_deferred_work_component(edata), generated);
 	pa_nactive_sub(shard, shrink_amount >> LG_PAGE);
 
 	edata_szind_set(edata, szind);
@@ -288,7 +321,7 @@ pa_shrink(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
 
 void
 pa_dalloc(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata,
-    bool *deferred_work_generated) {
+    pa_deferred_work_t *deferred_work_generated) {
 	emap_remap(tsdn, shard->emap, edata, SC_NSIZES, /* slab */ false);
 	if (edata_slab_get(edata)) {
 		emap_deregister_interior(tsdn, shard->emap, edata);
@@ -300,15 +333,19 @@ pa_dalloc(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata,
 	edata_addr_set(edata, edata_base_get(edata));
 	edata_szind_set(edata, SC_NSIZES);
 	pa_nactive_sub(shard, edata_size_get(edata) >> LG_PAGE);
+	/* Before the free, which may reuse edata. */
+	pa_deferred_work_t component = pa_deferred_work_component(edata);
+	bool               generated = false;
 	if (edata_pai_get(edata) == EXTENT_PAI_HPA) {
 		/* An extent cached by the HPA or SEC has no arena owner. */
 		edata_arena_ind_set(edata, EDATA_ARENA_IND_UNASSOCIATED);
 		/* Back to the HPA shard it came from. */
 		hpa_dalloc(tsdn, hpdata_shard_get(edata_ps_get(edata)), edata,
-		    deferred_work_generated);
+		    &generated);
 	} else {
-		pac_dalloc(tsdn, &shard->pac, edata, deferred_work_generated);
+		pac_dalloc(tsdn, &shard->pac, edata, &generated);
 	}
+	pa_deferred_work_add(deferred_work_generated, component, generated);
 }
 
 bool
@@ -327,7 +364,7 @@ pa_shard_set_deferral_allowed(
     tsdn_t *tsdn, pa_shard_t *shard, bool deferral_allowed) {
 	if (pa_shard_uses_own_hpa(shard)) {
 		hpa_shard_set_deferral_allowed(
-		    tsdn, &shard->hpa, deferral_allowed);
+		    tsdn, shard->hpa, deferral_allowed);
 	}
 }
 
@@ -335,8 +372,11 @@ pa_shard_set_deferral_allowed(
  * Background thread 0, which drives the shard sets' deferred work, if it
  * sleeps with no deadline: like pac_wake_bg_on_deferred() for the arena's.
  */
-static void
+void
 pa_wake_bg_on_hpa_sets_deferred(tsdn_t *tsdn) {
+	if (!background_thread_enabled()) {
+		return;
+	}
 	background_thread_info_t *info = background_thread_info_get(0);
 	if (!background_thread_indefinite_sleep(info)
 	    || malloc_mutex_trylock(tsdn, &info->mtx)) {
@@ -350,25 +390,30 @@ pa_wake_bg_on_hpa_sets_deferred(tsdn_t *tsdn) {
 }
 
 void
-pa_shard_handle_deferred_work(tsdn_t *tsdn, pa_shard_t *shard) {
+pa_shard_handle_deferred_work(tsdn_t *tsdn, pa_shard_t *shard,
+    pa_deferred_work_t deferred_work_generated) {
 	witness_assert_depth_to_rank(
 	    tsdn_witness_tsdp_get(tsdn), WITNESS_RANK_CORE, 0);
 
-	if (pac_decay_immediately(&shard->pac)) {
+	bool pac = (deferred_work_generated & PA_DEFERRED_WORK_PAC) != 0;
+	bool hpa = (deferred_work_generated & PA_DEFERRED_WORK_HPA) != 0;
+	if (pac && pac_decay_immediately(&shard->pac)) {
 		pac_decay_all_now(tsdn, &shard->pac, extent_state_dirty);
 	}
-	if (background_thread_enabled()) {
+	if (!background_thread_enabled()) {
+		return;
+	}
+	/*
+	 * The arena's thread drives its PAC and its own HPA shard; thread 0
+	 * drives the HPA shard sets, which serve all the HPA work of a shard on
+	 * them.
+	 */
+	bool hpa_sets = hpa && pa_shard_on_hpa_sets(shard);
+	if (pac || (hpa && !hpa_sets)) {
 		pac_wake_bg_on_deferred(tsdn, &shard->pac);
-		/*
-		 * We cannot tell whether the PAC or the HPA generated the work,
-		 * so PAC work also wakes thread 0, as does an automatic arena
-		 * with custom extent hooks, which never uses the HPA.  Each
-		 * costs a trylock and an extra pass of thread 0; revisit if
-		 * that shows up.
-		 */
-		if (pa_shard_on_hpa_sets(shard)) {
-			pa_wake_bg_on_hpa_sets_deferred(tsdn);
-		}
+	}
+	if (hpa_sets) {
+		pa_wake_bg_on_hpa_sets_deferred(tsdn);
 	}
 }
 
@@ -382,7 +427,7 @@ pa_shard_do_deferred_work(
 	 * only drive it (forced, uncapped) from here on the background thread.
 	 */
 	if (is_background_thread && pa_shard_uses_own_hpa(shard)) {
-		hpa_shard_do_deferred_work(tsdn, &shard->hpa);
+		hpa_shard_do_deferred_work(tsdn, shard->hpa);
 	}
 }
 
@@ -400,7 +445,7 @@ pa_shard_time_until_deferred_work(tsdn_t *tsdn, pa_shard_t *shard) {
 
 	if (pa_shard_uses_own_hpa(shard)) {
 		uint64_t hpa = hpa_time_until_deferred_work(
-		    tsdn, &shard->hpa);
+		    tsdn, shard->hpa);
 		if (hpa < time) {
 			time = hpa;
 		}

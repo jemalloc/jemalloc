@@ -87,14 +87,10 @@ struct pa_shard_s {
 	atomic_b_t use_hpa;
 
 	/*
-	 * Whether the shard's own HPA shard was ever used; it stays false
-	 * for a shard on the global HPA shard sets.  If we never used it to
-	 * begin with, it wasn't initialized, and so we shouldn't try to
-	 * acquire its mutexes during fork.
+	 * The shard's own HPA shard, or NULL if it has none.  Arenas using
+	 * the global HPA shard sets do not allocate a shard of their own.
 	 */
-	bool ever_used_hpa;
-
-	hpa_shard_t hpa;
+	hpa_shard_t *hpa;
 
 	/* The source of edata_t objects. */
 	edata_cache_t edata_cache;
@@ -130,10 +126,11 @@ bool pa_shard_init(tsdn_t *tsdn, pa_shard_t *shard, pa_central_t *central,
     ssize_t dirty_decay_ms, ssize_t muzzy_decay_ms);
 
 /*
- * This isn't exposed to users; we allow late enablement of the HPA shard so
- * that we can boot without worrying about the HPA, then turn it on in a0.
+ * Allocates the shard's own HPA shard and turns the HPA on.  This isn't
+ * exposed to users; we allow late enablement of the HPA shard so that we can
+ * boot without worrying about the HPA, then turn it on in a0.
  */
-bool pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
+bool pa_shard_enable_own_hpa(tsdn_t *tsdn, pa_shard_t *shard,
     const hpa_shard_opts_t *hpa_opts, const sec_opts_t *hpa_sec_opts);
 
 /*
@@ -144,8 +141,8 @@ bool pa_shard_enable_hpa(tsdn_t *tsdn, pa_shard_t *shard,
 bool pa_shard_on_hpa_sets(pa_shard_t *shard);
 
 /*
- * Like pa_shard_enable_hpa(), but for a shard on the global HPA shard sets,
- * which allocates from them instead of from a shard of its own.
+ * Like pa_shard_enable_own_hpa(), but for a shard on the global HPA shard
+ * sets, which allocates from them instead of from a shard of its own.
  */
 void pa_shard_enable_hpa_sets(pa_shard_t *shard);
 
@@ -169,11 +166,26 @@ void pa_shard_reset(tsdn_t *tsdn, pa_shard_t *shard);
 void pa_shard_destroy(tsdn_t *tsdn, pa_shard_t *shard);
 
 /*
+ * The components a pa operation left deferred work in, for
+ * pa_shard_handle_deferred_work() to notify only the background threads that
+ * drive them.  HPA is the HPA shard the operation used: the shard's own, or
+ * one of the global HPA shard sets.  pa_alloc(), pa_expand(), pa_shrink() and
+ * pa_dalloc() add their components to the caller's mask, which starts at 0.
+ */
+typedef unsigned pa_deferred_work_t;
+#define PA_DEFERRED_WORK_PAC ((pa_deferred_work_t)1 << 0)
+#define PA_DEFERRED_WORK_HPA ((pa_deferred_work_t)1 << 1)
+
+/*
  * Flush the shard's front caches (SEC + HPA) back to the ecaches.  If all is
  * true, also fully decay-purge the PAC dirty (and muzzy, unless skipped) extents
- * to the OS -- the "save as much memory as possible" path.
+ * to the OS -- the "save as much memory as possible" path.  Returns
+ * PA_DEFERRED_WORK_HPA if the HPA is left with deferred work, e.g. purging the
+ * flushed pages.  PAC work is not reported: with all, the flush purges the PAC
+ * itself, unless another thread is purging it; without, the extents flushed
+ * from the PAC's SEC wait for decay.
  */
-void pa_shard_flush(tsdn_t *tsdn, pa_shard_t *shard, bool all);
+pa_deferred_work_t pa_shard_flush(tsdn_t *tsdn, pa_shard_t *shard, bool all);
 
 /*
  * Gets an edata for the given allocation.  size is the extent size; usize is
@@ -181,25 +193,26 @@ void pa_shard_flush(tsdn_t *tsdn, pa_shard_t *shard, bool all);
  */
 edata_t *pa_alloc(tsdn_t *tsdn, pa_shard_t *shard, size_t size, size_t usize,
     size_t alignment, bool slab, bool zero, bool guarded,
-    bool *deferred_work_generated);
+    pa_deferred_work_t *deferred_work_generated);
 /* Returns true on error, in which case nothing changed. */
 bool pa_expand(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
-    size_t new_size, szind_t szind, bool zero, bool *deferred_work_generated);
+    size_t new_size, szind_t szind, bool zero,
+    pa_deferred_work_t *deferred_work_generated);
 /*
- * The same.  Sets *generated_dirty to true if we produced new dirty pages, and
- * false otherwise.
+ * The same.  Adds to *deferred_work_generated the components left with
+ * deferred work, e.g. new dirty pages.
  */
 bool pa_shrink(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata, size_t old_size,
-    size_t new_size, szind_t szind, bool *deferred_work_generated);
+    size_t new_size, szind_t szind,
+    pa_deferred_work_t *deferred_work_generated);
 /*
- * Frees the given edata back to the pa.  Sets *generated_dirty if we produced
- * new dirty pages (well, we always set it for now; but this need not be the
- * case).
- * (We could make generated_dirty the return value of course, but this is more
- * consistent with the shrink pathway and our error codes here).
+ * Frees the given edata back to the pa.  Adds to *deferred_work_generated
+ * like pa_shrink().
+ * (We could make it the return value of course, but this is more consistent
+ * with the shrink pathway and our error codes here).
  */
 void    pa_dalloc(tsdn_t *tsdn, pa_shard_t *shard, edata_t *edata,
-       bool *deferred_work_generated);
+       pa_deferred_work_t *deferred_work_generated);
 bool    pa_decay_ms_set(tsdn_t *tsdn, pa_shard_t *shard, extent_state_t state,
        ssize_t decay_ms);
 ssize_t pa_decay_ms_get(pa_shard_t *shard, extent_state_t state);
@@ -221,16 +234,21 @@ uint64_t pa_shard_time_until_deferred_work(tsdn_t *tsdn, pa_shard_t *shard);
 
 /*
  * Called on the application path after a pa operation (alloc/expand/shrink/
- * dalloc) reports deferred_work_generated -- i.e. it left PAC decay due or
- * HPA work (hugify/dehugify/purge) pending.  If PAC dirty decay is immediate
- * (dirty_decay_ms == 0), purge dirty synchronously; then, if a background
- * thread is enabled but idle (sleeping indefinitely), wake it early so the
- * pending work runs promptly rather than at the next scheduled wakeup; for a
- * shard on the HPA shard sets, wake background thread 0 likewise.
+ * dalloc/flush) reports deferred_work_generated -- i.e. it left PAC decay due
+ * or HPA work (hugify/dehugify/purge) pending.  For PAC work, if PAC dirty
+ * decay is immediate (dirty_decay_ms == 0), purge dirty synchronously.  Then,
+ * if background threads are enabled, wake each idle (sleeping indefinitely)
+ * thread that drives a component with work, so it runs promptly rather than
+ * at the next scheduled wakeup: the arena's thread for its PAC and its own
+ * HPA shard, thread 0 for the HPA shard sets.
  *
  * Application thread only; must never be called on the background thread.
  */
-void pa_shard_handle_deferred_work(tsdn_t *tsdn, pa_shard_t *shard);
+void pa_shard_handle_deferred_work(tsdn_t *tsdn, pa_shard_t *shard,
+    pa_deferred_work_t deferred_work_generated);
+
+/* Wake background thread 0, which drives the HPA shard sets, if idle. */
+void pa_wake_bg_on_hpa_sets_deferred(tsdn_t *tsdn);
 
 /******************************************************************************/
 /*

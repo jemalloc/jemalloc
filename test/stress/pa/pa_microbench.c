@@ -243,7 +243,7 @@ initialize_pa_infrastructure(int num_shards) {
 			sec_opts.nshards = 0;
 		}
 
-		if (pa_shard_enable_hpa(tsd_tsdn(tsd_fetch()),
+		if (pa_shard_enable_own_hpa(tsd_tsdn(tsd_fetch()),
 		        &g_shard_infra[i].pa_shard, &hpa_opts, &sec_opts)) {
 			fprintf(
 			    stderr, "Failed to enable HPA on shard %d\n", i);
@@ -356,13 +356,13 @@ collect_hpa_stats(int shard_id, hpa_shard_stats_t *hpa_stats_out) {
 	memset(hpa_stats_out, 0, sizeof(hpa_shard_stats_t));
 
 	/* Check if this shard has HPA enabled */
-	if (!g_shard_infra[shard_id].pa_shard.ever_used_hpa) {
+	if (g_shard_infra[shard_id].pa_shard.hpa == NULL) {
 		return;
 	}
 
 	/* Merge HPA statistics from the shard */
 	hpa_shard_stats_merge(
-	    tsdn, &g_shard_infra[shard_id].pa_shard.hpa, hpa_stats_out);
+	    tsdn, g_shard_infra[shard_id].pa_shard.hpa, hpa_stats_out);
 }
 
 static void
@@ -454,7 +454,7 @@ simulate_trace(
 			bool    slab =
 			    event
 			        ->is_frequent; /* Use frequent_reuse for slab */
-			bool deferred_work_generated = false;
+			pa_deferred_work_t deferred_work_generated = 0;
 
 			/* Allocate using PA allocator */
 			edata_t *edata = pa_alloc(tsdn,
@@ -489,7 +489,7 @@ simulate_trace(
 			        == shard_ind) {
 				/* Get tsdn for PA */
 				tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-				bool    deferred_work_generated = false;
+				pa_deferred_work_t deferred_work_generated = 0;
 
 				/* Deallocate using PA allocator */
 				pa_dalloc(tsdn,
@@ -549,7 +549,7 @@ cleanup_remaining_allocations(int num_shards) {
 			int shard_ind = g_alloc_records[i].shard_ind;
 			if (shard_ind < num_shards) {
 				tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-				bool    deferred_work_generated = false;
+				pa_deferred_work_t deferred_work_generated = 0;
 
 				pa_dalloc(tsdn,
 				    &g_shard_infra[shard_ind].pa_shard,

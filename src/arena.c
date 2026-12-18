@@ -364,8 +364,8 @@ arena_large_ralloc_stats_update(
 edata_t *
 arena_extent_alloc_large(
     tsdn_t *tsdn, arena_t *arena, size_t usize, size_t alignment, bool zero) {
-	bool   deferred_work_generated = false;
-	size_t esize = usize + sz_large_pad;
+	pa_deferred_work_t deferred_work_generated = 0;
+	size_t             esize = usize + sz_large_pad;
 
 	bool guarded = san_large_extent_decide_guard(
 	    tsdn, arena_get_ehooks(arena), esize, alignment);
@@ -381,6 +381,10 @@ arena_extent_alloc_large(
 	edata_t *edata = pa_alloc(tsdn, &arena->pa_shard, esize, usize,
 	    alignment, /* slab */ false, zero_override, guarded,
 	    &deferred_work_generated);
+	if (deferred_work_generated) {
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
+	}
 
 	if (edata == NULL) {
 		return NULL;
@@ -434,10 +438,11 @@ arena_extent_ralloc_large_expand(
 
 static void
 arena_slab_dalloc(tsdn_t *tsdn, arena_t *arena, edata_t *slab) {
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	pa_dalloc(tsdn, &arena->pa_shard, slab, &deferred_work_generated);
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 }
 
@@ -712,7 +717,7 @@ arena_destroy(tsd_t *tsd, arena_t *arena) {
 static edata_t *
 arena_slab_alloc(tsdn_t *tsdn, arena_t *arena, unsigned binshard,
     const bin_info_t *bin_info) {
-	bool deferred_work_generated = false;
+	pa_deferred_work_t deferred_work_generated = 0;
 	witness_assert_depth_to_rank(
 	    tsdn_witness_tsdp_get(tsdn), WITNESS_RANK_CORE, 0);
 
@@ -723,7 +728,8 @@ arena_slab_alloc(tsdn_t *tsdn, arena_t *arena, unsigned binshard,
 	    /* slab */ true, /* zero */ false, guarded, &deferred_work_generated);
 
 	if (deferred_work_generated) {
-		pa_shard_handle_deferred_work(tsdn, &arena->pa_shard);
+		pa_shard_handle_deferred_work(
+		    tsdn, &arena->pa_shard, deferred_work_generated);
 	}
 
 	if (slab == NULL) {
@@ -1231,6 +1237,11 @@ arena_ptr_array_flush_impl_large(tsdn_t *tsdn, szind_t binind,
 			void *ptr = arr->ptr[i];
 			edata = item_edata[i].edata;
 			assert(ptr != NULL && edata != NULL);
+			if (large_dalloc_safety_checks(
+			        edata, ptr, sz_index2size(binind))) {
+				/* See the comment in isfree. */
+				continue;
+			}
 			if (edata_arena_ind_get(edata) != cur_arena_ind) {
 				/*
 				 * The object was allocated either via a
@@ -1241,11 +1252,6 @@ arena_ptr_array_flush_impl_large(tsdn_t *tsdn, szind_t binind,
 				arr->ptr[ndeferred] = ptr;
 				item_edata[ndeferred].edata = edata;
 				ndeferred++;
-				continue;
-			}
-			if (large_dalloc_safety_checks(
-			        edata, ptr, sz_index2size(binind))) {
-				/* See the comment in isfree. */
 				continue;
 			}
 			large_dalloc_finish(tsdn, edata);
@@ -1611,8 +1617,8 @@ arena_new(tsdn_t *tsdn, unsigned ind, const arena_config_t *config) {
 	    && !use_hpa_sets) {
 		hpa_shard_opts_t hpa_shard_opts = opt_hpa_opts;
 		hpa_shard_opts.deferral_allowed = background_thread_enabled();
-		if (pa_shard_enable_hpa(tsdn, &arena->pa_shard, &hpa_shard_opts,
-		        &opt_hpa_sec_opts)) {
+		if (pa_shard_enable_own_hpa(tsdn, &arena->pa_shard,
+		        &hpa_shard_opts, &opt_hpa_sec_opts)) {
 			goto label_error;
 		}
 	}
@@ -1697,7 +1703,7 @@ arena_hpa_boot(tsdn_t *tsdn, bool use_hpa_shard_sets) {
 	hpa_shard_opts_t hpa_shard_opts = opt_hpa_opts;
 	hpa_shard_opts.deferral_allowed = background_thread_enabled();
 	if (!use_hpa_shard_sets) {
-		return pa_shard_enable_hpa(
+		return pa_shard_enable_own_hpa(
 		    tsdn, &a0->pa_shard, &hpa_shard_opts, &opt_hpa_sec_opts);
 	}
 	/*

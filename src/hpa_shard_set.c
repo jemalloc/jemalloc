@@ -1,5 +1,6 @@
 #include "jemalloc/internal/jemalloc_preamble.h"
 
+#include "jemalloc/internal/ctl.h"
 #include "jemalloc/internal/deferral.h"
 #include "jemalloc/internal/hpa_shard_set.h"
 
@@ -147,18 +148,16 @@ hpa_shard_sets_boot(tsdn_t *tsdn, hpa_shard_sets_t *sets, base_t *base,
 }
 
 hpa_shard_t *
-hpa_shard_choose_hard(
-    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned affinity) {
-	assert(shard_set->nshards > 0);
-
-	unsigned idx = affinity % shard_set->nshards;
+hpa_shard_get_or_create(
+    tsdn_t *tsdn, hpa_shard_set_t *shard_set, unsigned idx) {
+	assert(idx < shard_set->nshards);
 	malloc_mutex_lock(tsdn, &shard_set->init_mtx);
 	hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
 	    &shard_set->shards[idx], ATOMIC_RELAXED);
 	if (shard == NULL) {
 		hpa_shard_sets_t *sets = shard_set->sets;
-		shard = (hpa_shard_t *)base_alloc(tsdn, sets->base,
-		    sizeof(hpa_shard_t), CACHELINE);
+		shard = (hpa_shard_t *)base_alloc(
+		    tsdn, sets->base, ctl_hpa_shard_alloc_size(), CACHELINE);
 		if (shard == NULL || hpa_shard_init(tsdn, shard, sets->central,
 		        sets->emap, sets->base, sets->edata_cache, idx,
 		        &shard_set->opts, &shard_set->sec_opts)) {
@@ -276,9 +275,20 @@ hpa_shard_sets_time_until_deferred_work(tsdn_t *tsdn, hpa_shard_sets_t *sets) {
 	return time;
 }
 
-void
+bool
 hpa_shard_sets_flush(tsdn_t *tsdn, hpa_shard_sets_t *sets) {
-	hpa_shard_sets_for_each_shard(tsdn, sets, hpa_shard_flush);
+	bool deferred_work_generated = false;
+	for (unsigned i = 0; i < sets->nsets; i++) {
+		hpa_shard_set_t *shard_set = &sets->sets[i];
+		for (unsigned j = 0; j < shard_set->nshards; j++) {
+			hpa_shard_t *shard = (hpa_shard_t *)atomic_load_p(
+			    &shard_set->shards[j], ATOMIC_ACQUIRE);
+			if (shard != NULL && hpa_shard_flush(tsdn, shard)) {
+				deferred_work_generated = true;
+			}
+		}
+	}
+	return deferred_work_generated;
 }
 
 size_t
