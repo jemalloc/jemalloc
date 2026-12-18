@@ -1196,12 +1196,15 @@ je_free_aligned_sized(void *ptr, size_t alignment, size_t size) {
 	 * pointer, so handle the C23 free_aligned_sized(NULL, ...) no-op here.
 	 */
 	if (likely(ptr != NULL)) {
+		/* Match je_aligned_alloc(), which bumps size 0 to 1. */
+		if (unlikely(size == 0)) {
+			size = 1;
+		}
 		if (likely(alignment != 0
 		    && (alignment & (alignment - 1)) == 0
 		    && alignment <= SC_LOOKUP_MAXCLASS
 		    && size <= SC_LOOKUP_MAXCLASS)) {
-			size_t req_size = (size == 0 ? 1 : size);
-			size_t rounded_size = (req_size + alignment - 1) & ~(alignment - 1);
+			size_t rounded_size = (size + alignment - 1) & ~(alignment - 1);
 			if (likely(rounded_size <= SC_LOOKUP_MAXCLASS)) {
 				je_sdallocx_noflags(ptr, rounded_size);
 				goto label_done;
