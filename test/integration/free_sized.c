@@ -89,6 +89,30 @@ TEST_BEGIN(test_free_aligned_sized_sweep) {
 }
 TEST_END
 
+TEST_BEGIN(test_free_aligned_sized_zero) {
+	for (size_t alignment = 1; alignment <= 65536; alignment <<= 1) {
+		void *p = aligned_alloc(alignment, 0);
+		expect_ptr_not_null(p, "Unexpected aligned_alloc() failure");
+		expect_zu_eq((uintptr_t)p & (alignment - 1), 0,
+		    "Unexpected allocation alignment");
+		expect_zu_eq(sallocx(p, 0), nallocx(1, MALLOCX_ALIGN(alignment)),
+		    "Unexpected size class for alignment=%zu", alignment);
+		free_aligned_sized(p, alignment, 0);
+
+		void *q = mallocx(1, 0);
+		expect_ptr_not_null(q, "Unexpected mallocx() failure");
+		expect_zu_eq(sallocx(q, 0), nallocx(1, 0),
+		    "Region freed into wrong size class for alignment=%zu",
+		    alignment);
+		free(q);
+	}
+
+	void *p = malloc(0);
+	expect_ptr_not_null(p, "Unexpected malloc(0) failure");
+	free_sized(p, 0);
+}
+TEST_END
+
 TEST_BEGIN(test_free_sized_null) {
 	/*
 	 * C23 specifies that free_sized(NULL, size) and
@@ -108,5 +132,6 @@ main(void) {
 	    test_free_sized,
 	    test_free_aligned_sized,
 	    test_free_aligned_sized_sweep,
+	    test_free_aligned_sized_zero,
 	    test_free_sized_null);
 }
