@@ -85,8 +85,20 @@ struct sec_bin_s {
 	atomic_zu_t         ndalloc_flush;
 	atomic_zu_t         ndalloc_noflush;
 	atomic_zu_t         noverfills;
-	/* Minimum inventory since the last trim, under mtx. */
+	/* Minimum inventory since the last epoch or trim, under mtx. */
 	size_t low_water_bytes;
+	/*
+	 * Dynamic per-bin byte cap (under mtx), bounded in
+	 * [sec_bin_min_bytes, sec->opts.max_bytes].  Grows on thrashing
+	 * (misses + overflow flushes in the same epoch) and shrinks when
+	 * excess headroom persists.
+	 */
+	size_t bytes_limit;
+	size_t epoch_ops;
+	size_t epoch_misses;
+	size_t epoch_flushes;
+	/* Total bin ops observed at the last sec_trim() pass (relaxed). */
+	atomic_zu_t last_trim_ops;
 };
 
 typedef struct sec_s sec_t;

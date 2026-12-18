@@ -19,9 +19,9 @@ static unsigned
 create_arena(bool pac_sec) {
 	sec_opts_t saved_hpa = opt_hpa_sec_opts, saved_pac = opt_pac_sec_opts;
 	size_t     extent_size = SC_LARGE_MINCLASS + sz_large_pad;
-	opt_hpa_sec_opts = (sec_opts_t){1, extent_size, 8 * extent_size, false};
+	opt_hpa_sec_opts = (sec_opts_t){1, extent_size, 8 * extent_size};
 	opt_pac_sec_opts = (sec_opts_t){
-	    pac_sec ? 1 : 0, extent_size, 4 * extent_size, false};
+	    pac_sec ? 1 : 0, extent_size, 4 * extent_size};
 	unsigned ind = do_arena_create(-1, -1);
 	opt_hpa_sec_opts = saved_hpa;
 	opt_pac_sec_opts = saved_pac;
