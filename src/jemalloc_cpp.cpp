@@ -268,6 +268,10 @@ alignedSizedDeleteImpl(
 	    ptr, size, alignment);
 
 	if (likely(ptr != nullptr)) {
+		/* Match je_aligned_alloc(), which bumps size 0 to 1. */
+		if (unlikely(size == 0)) {
+			size = 1;
+		}
 		je_sdallocx_impl(
 		    ptr, size, MALLOCX_LG_ALIGN(lg_floor((size_t)alignment)));
 	}
