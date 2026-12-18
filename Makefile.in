@@ -241,6 +241,7 @@ TESTS_UNIT := \
 	$(srcroot)test/unit/decay.c \
 	$(srcroot)test/unit/div.c \
 	$(srcroot)test/unit/double_free.c \
+	$(srcroot)test/unit/double_free_fastpath.c \
 	$(srcroot)test/unit/edata_cache.c \
 	$(srcroot)test/unit/emap.c \
 	$(srcroot)test/unit/emitter.c \
