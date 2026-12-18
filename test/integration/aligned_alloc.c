@@ -139,8 +139,24 @@ TEST_BEGIN(test_zero_alloc) {
 }
 TEST_END
 
+TEST_BEGIN(test_size_not_multiple_of_alignment) {
+	size_t alignment = 64;
+	size_t size = alignment + 1;
+	void *p = aligned_alloc(alignment, size);
+
+	assert_ptr_not_null(p, "Unexpected aligned_alloc() failure");
+	assert_zu_eq((uintptr_t)p & (alignment - 1), 0,
+	    "Unexpected alignment for aligned_alloc(%zu, %zu)", alignment, size);
+	assert_zu_ge(TEST_MALLOC_SIZE(p), size,
+	    "aligned_alloc(%zu, %zu) returned an undersized allocation",
+	    alignment, size);
+	free(p);
+}
+TEST_END
+
 int
 main(void) {
 	return test(test_alignment_errors, test_oom_errors,
-	    test_alignment_and_size, test_zero_alloc);
+	    test_alignment_and_size, test_zero_alloc,
+	    test_size_not_multiple_of_alignment);
 }
