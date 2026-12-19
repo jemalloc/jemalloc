@@ -558,15 +558,16 @@ prof_recent_alloc_dump_node(emitter_t *emitter, prof_recent_t *node) {
 	emitter_json_object_end(emitter);
 }
 
-#define PROF_RECENT_PRINT_BUFSIZE 65536
+#define PROF_RECENT_PRINT_BUFSIZE 4096
 JEMALLOC_COLD
 void
 prof_recent_alloc_dump(tsd_t *tsd, write_cb_t *write_cb, void *cbopaque) {
 	cassert(config_prof);
 	malloc_mutex_lock(tsd_tsdn(tsd), &prof_recent_dump_mtx);
 	buf_writer_t buf_writer;
-	buf_writer_init(tsd_tsdn(tsd), &buf_writer, write_cb, cbopaque, NULL,
-	    PROF_RECENT_PRINT_BUFSIZE);
+	char         buf[PROF_RECENT_PRINT_BUFSIZE];
+	buf_writer_init(tsd_tsdn(tsd), &buf_writer, write_cb, cbopaque, buf,
+	    sizeof(buf));
 	emitter_t emitter;
 	emitter_init(
 	    &emitter, emitter_output_json_compact, buf_writer_cb, &buf_writer);
