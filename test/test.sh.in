@@ -29,11 +29,28 @@ prepare_test_exec() {
 # Make a copy of the @JEMALLOC_CPREFIX@MALLOC_CONF passed in to this script, so
 # it can be repeatedly concatenated with per test settings.
 export MALLOC_CONF_ALL=${@JEMALLOC_CPREFIX@MALLOC_CONF}
+# Optional filter for multi-config tests (e.g. JEMALLOC_TEST_CONFIG=vec_small).
+TEST_CONFIG_FILTER="${JEMALLOC_TEST_CONFIG}"
+unset JEMALLOC_TEST_LIST_CONFIGS
+
+tab=$(printf '\t')
+cr=$(printf '\r')
+nl='
+'
+manifest_tmp=$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/jemalloc_test_configs.$$")
+if ! ( : > "${manifest_tmp}" ) 2>/dev/null ; then
+  printf "Test harness error: cannot create temporary manifest file %s\n" "${manifest_tmp}" 1>&2
+  exit 1
+fi
+trap 'rm -f "${manifest_tmp}"' EXIT
+trap 'rm -f "${manifest_tmp}"; exit 1' INT TERM
+
 # Concatenate MALLOC_CONF_TEST (e.g. MALLOC_CONF_TEST="hpa:true" make check),
-# the MALLOC_CONF set by the test's .sh script, and MALLOC_CONF_ALL, in that
-# order.  Later settings win, so the other two override MALLOC_CONF_TEST.  It
-# can't be spelled MALLOC_CONF: the Makefile clobbers that variable with the
-# env var's name.
+# the MALLOC_CONF set by the test's .sh script or test_configs(), and
+# MALLOC_CONF_ALL, in that order.  Later settings win, so the other two
+# override MALLOC_CONF_TEST.  It can't be spelled MALLOC_CONF: the Makefile
+# clobbers that variable with the env var's name.
+effective_malloc_conf=''
 export_malloc_conf() {
   conf="${MALLOC_CONF}"
   if [ "x${conf}" != "x" -a "x${MALLOC_CONF_TEST}" != "x" ] ; then
@@ -46,6 +63,7 @@ export_malloc_conf() {
   else
     conf="${conf}${MALLOC_CONF_ALL}"
   fi
+  effective_malloc_conf="${conf}"
   export @JEMALLOC_CPREFIX@MALLOC_CONF="${conf}"
 }
 
@@ -57,32 +75,53 @@ fail_code=2
 pass_count=0
 skip_count=0
 fail_count=0
-for t in $@; do
-  if [ $pass_count -ne 0 -o $skip_count -ne 0 -o $fail_count != 0 ] ; then
+filter_matched=0
+failed_tests=''
+
+print_test_header() {
+  if [ $pass_count -ne 0 -o $skip_count -ne 0 -o $fail_count -ne 0 ] ; then
     echo
   fi
-  echo "=== ${t} ==="
-  # Test scripts are sourced into this shell, so MALLOC_CONF persists across
-  # iterations; each test's script starts from an empty one.
-  export MALLOC_CONF=
-  if [ -e "@srcroot@${t}.sh" ] ; then
-    # Source the shell script corresponding to the test and
-    # execute the test.  This allows the shell script to set MALLOC_CONF, which
-    # is then used to set @JEMALLOC_CPREFIX@MALLOC_CONF (thus allowing the
-    # per test shell script to ignore the @JEMALLOC_CPREFIX@ detail).
-    enable_fill=@enable_fill@ \
-    enable_xmalloc=@enable_xmalloc@ \
-    enable_prof=@enable_prof@ \
-    disable_large_size_classes=@disable_large_size_classes@ \
-    . @srcroot@${t}.sh && \
-    prepare_test_exec ${t}@exe@ && \
-    export_malloc_conf && \
-    $JEMALLOC_TEST_PREFIX ${t}@exe@ @abs_srcroot@ @abs_objroot@
-  else
-    prepare_test_exec ${t}@exe@ && \
-    export_malloc_conf && \
-    $JEMALLOC_TEST_PREFIX ${t}@exe@ @abs_srcroot@ @abs_objroot@
+  echo "=== $1 ==="
+}
+
+report_test_failure() {
+  err_kind="$1"
+  err_test="$2"
+  err_cfg="$3"
+  color_start=''
+  color_end=''
+  if [ -t 2 ] && tput colors >/dev/null 2>&1; then
+    color_start='\033[31m'
+    color_end='\033[0m'
   fi
+  if [ -n "${err_cfg}" ] ; then
+    printf "${color_start}%s: %s [%s] w/ @JEMALLOC_CPREFIX@MALLOC_CONF=\"%s\"${color_end}\n" "${err_kind}" "${err_test}" "${err_cfg}" "${effective_malloc_conf}" 1>&2
+    printf "${color_start}Use prefix to debug, e.g. JEMALLOC_TEST_PREFIX=\"gdb --args\" JEMALLOC_TEST_CONFIG=\"%s\" sh test/test.sh %s${color_end}\n" "${err_cfg}" "${err_test}" 1>&2
+  else
+    printf "${color_start}%s: %s w/ @JEMALLOC_CPREFIX@MALLOC_CONF=\"%s\"${color_end}\n" "${err_kind}" "${err_test}" "${effective_malloc_conf}" 1>&2
+    printf "${color_start}Use prefix to debug, e.g. JEMALLOC_TEST_PREFIX=\"gdb --args\" sh test/test.sh %s${color_end}\n" "${err_test}" 1>&2
+  fi
+}
+
+harness_error() {
+  report_test_failure "Test harness error" "$1" "$2"
+  exit 1
+}
+
+run_one_test() {
+  run_test_path="$1"
+  run_cfg_name="$2"
+  if [ -n "${run_cfg_name}" ] ; then
+    run_label="${run_test_path} [${run_cfg_name}]"
+  else
+    run_label="${run_test_path}"
+  fi
+  print_test_header "${run_label}"
+
+  export_malloc_conf
+  JEMALLOC_TEST_CONFIG="${run_cfg_name}" \
+    $JEMALLOC_TEST_PREFIX ${run_test_path}@exe@ @abs_srcroot@ @abs_objroot@
   result_code=$?
   case ${result_code} in
     ${pass_code})
@@ -93,23 +132,97 @@ for t in $@; do
       ;;
     ${fail_code})
       fail_count=$((fail_count+1))
+      failed_tests="${failed_tests}  ${run_label}${nl}"
+      report_test_failure "Test failed" "${run_test_path}" "${run_cfg_name}"
       ;;
     *)
-      color_start=''
-      color_end=''
-      if [ -t 2 ] && tput colors >/dev/null 2>&1; then
-        color_start='\033[31m'
-        color_end='\033[0m'
-      fi
-      printf "${color_start}Test harness error: %s w/ MALLOC_CONF=\"%s\"${color_end}\n" "${t}" "${MALLOC_CONF}" 1>&2
-      printf "${color_start}Use prefix to debug, e.g. JEMALLOC_TEST_PREFIX=\"gdb --args\" sh test/test.sh %s${color_end}\n" "${t}" 1>&2
-      exit 1
+      harness_error "${run_test_path}" "${run_cfg_name}"
+      ;;
   esac
+}
+
+run_config_manifest() {
+  manifest_test_path="$1"
+  {
+    read -r _header
+    while IFS="${tab}" read -r kind cfg_name cfg_conf; do
+      cfg_name=${cfg_name%${cr}}
+      cfg_conf=${cfg_conf%${cr}}
+      if [ -n "${TEST_CONFIG_FILTER}" -a "${TEST_CONFIG_FILTER}" != "${cfg_name}" ] ; then
+        continue
+      fi
+      filter_matched=1
+      case "${kind}" in
+        SKIP)
+          print_test_header "${manifest_test_path} [${cfg_name}]"
+          echo "Skipped (unsupported configuration)"
+          skip_count=$((skip_count+1))
+          ;;
+        RUN)
+          export MALLOC_CONF="${cfg_conf}"
+          run_one_test "${manifest_test_path}" "${cfg_name}"
+          ;;
+        *)
+          printf "Test harness error: malformed config line for %s: %s\n" "${manifest_test_path}" "${kind}" 1>&2
+          exit 1
+          ;;
+      esac
+    done
+  } < "${manifest_tmp}"
+}
+
+for t in $@; do
+  prepare_test_exec ${t}@exe@
+  # Test scripts are sourced into this shell, so MALLOC_CONF persists across
+  # iterations; each test starts from an empty one.
+  export MALLOC_CONF=
+  effective_malloc_conf=''
+  if [ -e "@srcroot@${t}.sh" ] ; then
+    if [ -n "${TEST_CONFIG_FILTER}" ] ; then
+      continue
+    fi
+    # Source the shell script corresponding to the test and
+    # execute the test.  This allows the shell script to set MALLOC_CONF, which
+    # is then used to set @JEMALLOC_CPREFIX@MALLOC_CONF (thus allowing the
+    # per test shell script to ignore the @JEMALLOC_CPREFIX@ detail).
+    enable_fill=@enable_fill@ \
+    enable_xmalloc=@enable_xmalloc@ \
+    enable_prof=@enable_prof@ \
+    disable_large_size_classes=@disable_large_size_classes@ \
+    . @srcroot@${t}.sh || harness_error "${t}" ""
+    run_one_test "${t}" ""
+    continue
+  fi
+
+  # Probe whether the binary declares named configs via test_configs().
+  @JEMALLOC_CPREFIX@MALLOC_CONF= JEMALLOC_TEST_LIST_CONFIGS=1 \
+    "${t}@exe@" > "${manifest_tmp}" 2>/dev/null
+  probe_code=$?
+  if [ ${probe_code} -ne 0 ] ; then
+    printf "Test harness error: config discovery failed for %s (exit %d)\n" "${t}" "${probe_code}" 1>&2
+    exit 1
+  fi
+  first_line=''
+  read -r first_line < "${manifest_tmp}"
+  first_line=${first_line%${cr}}
+  if [ "${first_line}" = "# jemalloc-test-configs v1" ] ; then
+    run_config_manifest "${t}"
+  elif [ -z "${TEST_CONFIG_FILTER}" ] ; then
+    run_one_test "${t}" ""
+  fi
 done
+
+if [ -n "${TEST_CONFIG_FILTER}" -a "${filter_matched}" -eq 0 ] ; then
+  printf "Test harness error: JEMALLOC_TEST_CONFIG=\"%s\" matched no test configuration\n" "${TEST_CONFIG_FILTER}" 1>&2
+  exit 1
+fi
 
 total_count=`expr ${pass_count} + ${skip_count} + ${fail_count}`
 echo
 echo "Test suite summary: pass: ${pass_count}/${total_count}, skip: ${skip_count}/${total_count}, fail: ${fail_count}/${total_count}"
+if [ -n "${failed_tests}" ] ; then
+  printf "Failed tests:\n%s" "${failed_tests}"
+fi
 
 if [ ${fail_count} -eq 0 ] ; then
   exit 0

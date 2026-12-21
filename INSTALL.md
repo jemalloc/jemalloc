@@ -339,6 +339,14 @@ any of the following arguments (not a definitive list) to 'configure':
     Disable the usage of libdl, namely dlsym(3) which is required by the lazy
     lock option.  This can allow building static binaries.
 
+* `--disable-user-config`
+
+    Disable reading runtime configuration from `/etc/malloc.conf` and the
+    `MALLOC_CONF` environment variable.  This option is intended for release
+    builds and should not be used when running `make check` or other tests,
+    since the test suite relies on `MALLOC_CONF` to apply per-test
+    configurations.
+
 The following environment variables (not a definitive list) impact configure's
 behavior:
 

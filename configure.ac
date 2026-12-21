@@ -1543,7 +1543,7 @@ AC_SUBST([enable_stats])
 dnl Disable reading configuration from file and environment variable
 AC_ARG_ENABLE([user_config],
   [AS_HELP_STRING([--disable-user-config],
-  [Do not read malloc config from /etc/malloc.conf or MALLOC_CONF])],
+  [Do not read malloc config from /etc/malloc.conf or MALLOC_CONF (not for make check)])],
 [if test "x$enable_user_config" = "xno" ; then
   enable_user_config="0"
 else
