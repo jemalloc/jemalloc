@@ -6,19 +6,16 @@
  *
  * Standalone build:
  *
- *   clang -O2 -flto=thin -fuse-ld=lld -D_GNU_SOURCE -D_REENTRANT -DJEMALLOC_NO_PRIVATE_NAMESPACE \
+ *   clang -O2 -flto=thin -fuse-ld=lld -D_GNU_SOURCE -D_REENTRANT \
+ *         -DJEMALLOC_NO_PRIVATE_NAMESPACE -DJEMALLOC_INTEGRATION_TEST \
  *         -Itest/include -Iinclude \
- *         $(find src -name '*.c' | grep -v zone.c) \
+ *         $(find src test/src -name '*.c' | grep -v zone.c) \
  *         test/integration/tcache_fiber_migration.c -pthread -lm \
  *         -o tcache_fiber_migration
  */
-#include <pthread.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <ucontext.h>
+#include "test/jemalloc_test.h"
 
-#define JEMALLOC_MANGLE
-#include <jemalloc/jemalloc.h>
+#include <ucontext.h>
 
 enum {
 	num_fibers = 128,
@@ -114,8 +111,7 @@ worker_thread(void *arg) {
 	return NULL;
 }
 
-int
-main(void) {
+TEST_BEGIN(test_tcache_fiber_migration) {
 	void *stacks[num_fibers];
 	pthread_t threads[num_workers];
 	unsigned i;
@@ -123,12 +119,14 @@ main(void) {
 	live_fibers = num_fibers;
 	for (i = 0; i < num_fibers; i++) {
 		stacks[i] = malloc(fiber_stack_size);
+		assert_ptr_not_null(stacks[i], "Unexpected malloc() failure");
 		fiber_remaining_ops[i] = ops_per_fiber;
 		getcontext(&fiber_context[i]);
 		fiber_context[i].uc_stack.ss_sp = stacks[i];
 		fiber_context[i].uc_stack.ss_size = fiber_stack_size;
 		fiber_context[i].uc_link = NULL;
-		makecontext(&fiber_context[i], (void (*)(void))fiber_run, 1, (int)i);
+		makecontext(&fiber_context[i], (void (*)(void))fiber_run, 1,
+		    (int)i);
 		push_ready_fiber(i % num_workers, i);
 	}
 
@@ -144,5 +142,11 @@ main(void) {
 	}
 
 	/* Completing without a tcache-corruption crash is success. */
-	return live_fibers == 0 ? 0 : 2;
+	expect_u_eq(live_fibers, 0, "Not all fibers completed");
+}
+TEST_END
+
+int
+main(void) {
+	return test_no_reentrancy(test_tcache_fiber_migration);
 }
