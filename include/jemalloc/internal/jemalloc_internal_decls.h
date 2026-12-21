@@ -81,6 +81,7 @@
 #	include <io.h>
 typedef intptr_t ssize_t;
 #	define PATH_MAX 1024
+#	define STDOUT_FILENO 1
 #	define STDERR_FILENO 2
 #	define __func__ __FUNCTION__
 #	ifdef JEMALLOC_HAS_RESTRICT
