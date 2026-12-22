@@ -351,12 +351,12 @@ TEST_BEGIN(test_sec_flush) {
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_init(tsdn, &tdata, &opts);
 
-	/* We put in 10 one-page extents, and 10 four-page extents */
+	/* We put in 4 one-page extents and 4 four-page extents (within min floor). */
 	edata_list_active_t allocs1;
 	edata_list_active_t allocs4;
 	edata_list_active_init(&allocs1);
 	edata_list_active_init(&allocs4);
-	enum { NALLOCS = 10 };
+	enum { NALLOCS = 4 };
 	edata_t edata1[NALLOCS];
 	edata_t edata4[NALLOCS];
 	for (int i = 0; i < NALLOCS; i++) {
@@ -372,7 +372,7 @@ TEST_BEGIN(test_sec_flush) {
 	sec_stats_t stats = {0};
 	sec_stats_merge(tsdn, &tdata.sec, &stats);
 	expect_zu_eq(
-	    stats.bytes, 10 * 5 * PAGE, "SEC should have what we filled");
+	    stats.bytes, NALLOCS * 5 * PAGE, "SEC should have what we filled");
 	stats.bytes = 0;
 
 	expect_true(edata_list_active_empty(&allocs1), "");
@@ -515,6 +515,8 @@ TEST_BEGIN(test_sec_multishard) {
 
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_init(tsdn, &tdata, &opts);
+	atomic_store_zu(
+	    &tdata.sec.budget_cur, opts.max_bytes * NSHARDS, ATOMIC_RELAXED);
 
 	/* Create threads with different preferred shards */
 	thd_t              thds[NTHREADS];
@@ -575,53 +577,10 @@ TEST_BEGIN(test_sec_multishard) {
 }
 TEST_END
 
-TEST_BEGIN(test_sec_trim_disabled) {
-	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
-	test_data_t tdata;
-	sec_opts_t opts = HPA_SEC_OPTS_DEFAULT;
-	expect_false(opts.experimental_trim, "HPA SEC trimming defaults off");
-	sec_opts_t pac_opts = PAC_SEC_OPTS_DEFAULT;
-	expect_false(pac_opts.experimental_trim, "PAC keeps its original policy");
-	opts.nshards = 1;
-	opts.max_alloc = PAGE;
-	opts.max_bytes = 8 * PAGE;
-	test_data_init(tsdn, &tdata, &opts);
-	expect_ptr_null(sec_alloc(tsdn, &tdata.sec, PAGE, 0), "Initial miss");
-	edata_t edatas[9];
-	edata_list_active_t list;
-	edata_list_active_init(&list);
-	for (size_t i = 0; i < 9; i++) {
-		edata_init_test_size(&edatas[i], PAGE);
-		edata_pinned_set(&edatas[i], i % 2 == 0);
-		edata_list_active_append(&list, &edatas[i]);
-		sec_dalloc(tsdn, &tdata.sec, &list, 0);
-	}
-	sec_stats_t stats = {0};
-	sec_stats_merge(tsdn, &tdata.sec, &stats);
-	expect_zu_eq(stats.bytes, 6 * PAGE, "Original overflow retains 3/4");
-	expect_zu_eq(stats.bytes_pinned, 3 * PAGE, "Pinned overflow accounting");
-	for (size_t i = 0; i < 3; i++) {
-		edata_t *edata = edata_list_active_first(&list);
-		assert_ptr_eq(edata, &edatas[i], "Oldest overflow extents first");
-		edata_list_active_remove(&list, edata);
-	}
-	sec_trim(tsdn, &tdata.sec, &list);
-	expect_true(edata_list_active_empty(&list),
-	    "Disabled passes leave SEC alone");
-	expect_ptr_eq(sec_alloc(tsdn, &tdata.sec, PAGE, 0), &edatas[8],
-	    "Cache hits still work");
-	sec_flush(tsdn, &tdata.sec, &list);
-	stats = (sec_stats_t){0};
-	sec_stats_merge(tsdn, &tdata.sec, &stats);
-	expect_zu_eq(stats.bytes, 0, "Explicit flushing still drains SEC");
-	destroy_test_data(tsdn, &tdata);
-}
-TEST_END
-
 TEST_BEGIN(test_sec_trim_overflow) {
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_t tdata;
-	sec_opts_t opts = {1, PAGE, 8 * PAGE, true};
+	sec_opts_t opts = {1, PAGE, 8 * PAGE};
 	test_data_init(tsdn, &tdata, &opts);
 	edata_t edatas[9];
 	edata_list_active_t list;
@@ -637,9 +596,7 @@ TEST_BEGIN(test_sec_trim_overflow) {
 		if (i == 7) {
 			sec_trim(tsdn, &tdata.sec, &list);
 			expect_true(edata_list_active_empty(&list),
-			    "First pass preserves inventory at capacity");
-			expect_zu_eq(tdata.sec.bins[0].low_water_bytes, 8 * PAGE,
-			    "Establish a nonzero watermark before overflow");
+			    "Active bin is skipped by sec_trim");
 		}
 	}
 	sec_stats_t stats = {0};
@@ -647,8 +604,6 @@ TEST_BEGIN(test_sec_trim_overflow) {
 	expect_zu_eq(stats.bytes, 6 * PAGE,
 	    "Enabled trimming preserves 3/4 overflow retention");
 	expect_zu_eq(stats.bytes_pinned, 3 * PAGE, "Pinned bytes track retention");
-	expect_zu_eq(tdata.sec.bins[0].low_water_bytes, 6 * PAGE,
-	    "Overflow lowers the watermark to retained inventory");
 	for (size_t i = 0; i < 3; i++) {
 		edata_t *edata = edata_list_active_first(&list);
 		assert_ptr_eq(edata, &edatas[i], "Oldest returns leave first");
@@ -665,7 +620,7 @@ TEST_END
 TEST_BEGIN(test_sec_trim_low_water) {
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_t tdata;
-	sec_opts_t opts = {1, PAGE, 8 * PAGE, true};
+	sec_opts_t opts = {1, PAGE, 8 * PAGE};
 	test_data_init(tsdn, &tdata, &opts);
 	edata_t edatas[8];
 	edata_list_active_t list;
@@ -688,25 +643,30 @@ TEST_BEGIN(test_sec_trim_low_water) {
 	sec_dalloc(tsdn, &tdata.sec, &list, 0);
 	edata_list_active_append(&list, second);
 	sec_dalloc(tsdn, &tdata.sec, &list, 0);
+	/* Bin was active since the previous pass -> sec_trim must skip it. */
+	sec_trim(tsdn, &tdata.sec, &list);
+	expect_true(edata_list_active_empty(&list),
+	    "Active bin must not be trimmed");
+	/* Now idle (0 ops since previous pass) -> returns half, cold tail first. */
 	sec_trim(tsdn, &tdata.sec, &list);
 	sec_stats_t stats = {0};
 	sec_stats_merge(tsdn, &tdata.sec, &stats);
-	expect_zu_eq(stats.bytes, 5 * PAGE, "Return half the observed minimum");
-	expect_zu_eq(stats.bytes_pinned, 3 * PAGE, "Pinned accounting after trim");
+	expect_zu_eq(stats.bytes, 4 * PAGE, "Return half of idle bin");
+	expect_zu_eq(stats.bytes_pinned, 2 * PAGE, "Pinned accounting after trim");
 	expect_zu_eq(stats.total.nhits, 2, "Cumulative hits survive trim");
 	expect_zu_eq(stats.total.nmisses, 1, "Cumulative misses survive trim");
-	for (size_t i = 8; i-- > 5;) {
+	for (size_t i = 8; i-- > 4;) {
 		edata_t *edata = edata_list_active_first(&list);
 		assert_ptr_eq(edata, &edatas[i], "Cold tail first");
 		edata_list_active_remove(&list, edata);
 	}
-	for (size_t remaining = 5; remaining > 0;) {
+	for (size_t remaining = 4; remaining > 0;) {
 		sec_trim(tsdn, &tdata.sec, &list);
 		remaining /= 2;
 		expect_zu_eq(atomic_load_zu(&tdata.sec.bins[0].bytes_cur,
 		    ATOMIC_RELAXED), remaining * PAGE, "Reserve halves to zero");
 	}
-	expect_ptr_eq(edata_list_active_first(&list), &edatas[4], "Cold tail first");
+	expect_ptr_eq(edata_list_active_first(&list), &edatas[3], "Cold tail first");
 	expect_ptr_eq(edata_list_active_last(&list), second, "Newest return last");
 	stats = (sec_stats_t){0};
 	sec_stats_merge(tsdn, &tdata.sec, &stats);
@@ -722,7 +682,7 @@ TEST_BEGIN(test_sec_trim_half_low_water_rounding) {
 	const size_t size = 3 * PAGE;
 	for (size_t n = 2; n <= 6; n += 2) {
 		test_data_t tdata;
-		sec_opts_t opts = {1, size, 8 * size, true};
+		sec_opts_t opts = {1, size, 8 * size};
 		test_data_init(tsdn, &tdata, &opts);
 		edata_t edatas[6];
 		edata_list_active_t list;
@@ -740,6 +700,9 @@ TEST_BEGIN(test_sec_trim_half_low_water_rounding) {
 		assert_ptr_eq(live, &edatas[0], "Consume one extent");
 		edata_list_active_append(&list, live);
 		sec_dalloc(tsdn, &tdata.sec, &list, 0);
+		/* Active bin is skipped; the next idle pass trims half. */
+		sec_trim(tsdn, &tdata.sec, &list);
+		expect_true(edata_list_active_empty(&list), "Active bin survives");
 		sec_trim(tsdn, &tdata.sec, &list);
 		size_t nreturned = n / 2;
 		for (size_t i = 0; i < nreturned; i++) {
@@ -754,8 +717,6 @@ TEST_BEGIN(test_sec_trim_half_low_water_rounding) {
 		expect_zu_eq(stats.bytes, (n - nreturned) * size, "Reserve retained");
 		expect_zu_eq(stats.bytes_pinned, ((n - nreturned + 1) / 2) * size,
 		    "Pinned accounting includes retained reserve");
-		sec_bin_t *bin = &tdata.sec.bins[sz_psz2ind(size)];
-		expect_zu_eq(bin->low_water_bytes, stats.bytes, "Reset to retained bytes");
 		for (size_t remaining = n - nreturned; remaining > 0;) {
 			sec_trim(tsdn, &tdata.sec, &list);
 			remaining /= 2;
@@ -774,7 +735,7 @@ TEST_END
 TEST_BEGIN(test_sec_trim_return_only_and_flush) {
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_t tdata;
-	sec_opts_t opts = {2, 2 * PAGE, 8 * PAGE, true};
+	sec_opts_t opts = {2, 2 * PAGE, 8 * PAGE};
 	test_data_init(tsdn, &tdata, &opts);
 	edata_t edatas[2];
 	edata_list_active_t list;
@@ -797,12 +758,11 @@ TEST_BEGIN(test_sec_trim_return_only_and_flush) {
 	edata_list_active_append(&list, &edatas[0]);
 	sec_fill(tsdn, &tdata.sec, PAGE, &list, 1, 0);
 	sec_flush(tsdn, &tdata.sec, &list);
-	expect_zu_eq(tdata.sec.bins[0].low_water_bytes, 0, "Flush resets minimum");
 	destroy_test_data(tsdn, &tdata);
 }
 TEST_END
 
-#define RECLAIM_TEST_EXTENTS 128
+#define RECLAIM_TEST_EXTENTS SEC_MAX_NALLOCS
 typedef struct {
 	sec_bin_t *bin;
 	atomic_b_t held;
@@ -825,7 +785,7 @@ trim_locked_bin_worker(void *arg) {
 TEST_BEGIN(test_sec_trim_contended_bin) {
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_t tdata;
-	sec_opts_t opts = {1, PAGE, 8 * PAGE, true};
+	sec_opts_t opts = {1, PAGE, 8 * PAGE};
 	test_data_init(tsdn, &tdata, &opts);
 	edata_t edata;
 	edata_init_test_size(&edata, PAGE);
@@ -833,6 +793,9 @@ TEST_BEGIN(test_sec_trim_contended_bin) {
 	edata_list_active_init(&list);
 	edata_list_active_append(&list, &edata);
 	sec_dalloc(tsdn, &tdata.sec, &list, 0);
+	/* First pass observes the active bin; next pass will attempt trylock. */
+	sec_trim(tsdn, &tdata.sec, &list);
+	expect_true(edata_list_active_empty(&list), "Active bin skipped");
 	trim_locked_bin_t data = {.bin = &tdata.sec.bins[0],
 	    .held = ATOMIC_INIT(false), .release = ATOMIC_INIT(false)};
 	thd_t thread;
@@ -844,8 +807,6 @@ TEST_BEGIN(test_sec_trim_contended_bin) {
 	expect_true(edata_list_active_empty(&list), "Contended bin skipped");
 	atomic_store_b(&data.release, true, ATOMIC_RELEASE);
 	thd_join(thread, NULL);
-	sec_trim(tsdn, &tdata.sec, &list);
-	expect_true(edata_list_active_empty(&list), "Retry establishes low watermark");
 	sec_trim(tsdn, &tdata.sec, &list);
 	expect_ptr_eq(edata_list_active_first(&list), &edata, "Next pass drains bin");
 	destroy_test_data(tsdn, &tdata);
@@ -886,7 +847,7 @@ reclaim_test_worker(void *arg) {
 TEST_BEGIN(test_sec_concurrent_trim_fill) {
 	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
 	test_data_t tdata;
-	sec_opts_t opts = {2, PAGE, RECLAIM_TEST_EXTENTS * PAGE, true};
+	sec_opts_t opts = {2, PAGE, RECLAIM_TEST_EXTENTS * PAGE};
 	test_data_init(tsdn, &tdata, &opts);
 	edata_t edatas[RECLAIM_TEST_EXTENTS];
 	reclaim_test_data_t data = {.sec = &tdata.sec, .edatas = edatas};
@@ -973,15 +934,239 @@ TEST_BEGIN(test_sec_mutex_stats_reset) {
 }
 TEST_END
 
+TEST_BEGIN(test_sec_dynamic_limit) {
+	tsdn_t     *tsdn = tsd_tsdn(tsd_fetch());
+	test_data_t tdata;
+	size_t      sz1 = PAGE;
+	size_t      sz2 = 2 * PAGE;
+	size_t      max_b = max_zu((size_t)512 * 1024, 32 * PAGE);
+	sec_opts_t  opts = {1, sz2, max_b};
+	test_data_init(tsdn, &tdata, &opts);
+
+	/*
+	 * 1) Shared-budget clock eviction without a background thread:
+	 * Fill cold bin (sz2, clock_ref=0) and hot bin (sz1, clock_ref>0) past
+	 * budget_min; clock eviction must drain the cold bin while protecting
+	 * the hot bin.
+	 */
+	size_t   floor = max_zu(
+	    (size_t)256 * 1024, opts.max_alloc * SEC_MAX_NALLOCS);
+	size_t   n1 = floor / sz1 + 4;
+	size_t   n2 = floor / sz2 + 4;
+	edata_t *e1 = (edata_t *)mallocx(sizeof(edata_t) * n1, 0);
+	edata_t *e2 = (edata_t *)mallocx(sizeof(edata_t) * n2, 0);
+	assert_ptr_not_null(e1, "");
+	assert_ptr_not_null(e2, "");
+	for (size_t i = 0; i < n1; i++) {
+		edata_init_test_size(&e1[i], sz1);
+	}
+	for (size_t i = 0; i < n2; i++) {
+		edata_init_test_size(&e2[i], sz2);
+	}
+
+	edata_list_active_t list;
+	edata_list_active_init(&list);
+
+	/* Seed cold bin (sz2) with half the floor and never allocate from it. */
+	for (size_t i = 0; i < (floor / 2) / sz2; i++) {
+		edata_list_active_append(&list, &e2[i]);
+		sec_dalloc(tsdn, &tdata.sec, &list, 0);
+		assert_true(edata_list_active_empty(&list), "");
+	}
+	sec_bin_t *hot_bin = &tdata.sec.bins[sz_psz2ind(sz1)];
+	sec_bin_t *cold_bin = &tdata.sec.bins[sz_psz2ind(sz2)];
+	size_t     cold_before = atomic_load_zu(
+            &cold_bin->bytes_cur, ATOMIC_RELAXED);
+	expect_zu_gt(cold_before, 0, "");
+
+	/* Warm up hot bin (sz1) so clock_ref reaches max (7). */
+	edata_list_active_append(&list, &e1[0]);
+	sec_dalloc(tsdn, &tdata.sec, &list, 0);
+	for (unsigned k = 0; k < 8; k++) {
+		edata_t *got = sec_alloc(tsdn, &tdata.sec, sz1, 0);
+		assert_ptr_not_null(got, "");
+		edata_list_active_append(&list, got);
+		sec_dalloc(tsdn, &tdata.sec, &list, 0);
+	}
+	expect_u32_eq(atomic_load_u32(&hot_bin->clock_ref, ATOMIC_RELAXED), 7U,
+	    "Hot bin should saturate clock_ref");
+
+	/* Push hot bin past budget_min: cold bin should be evicted first. */
+	for (size_t i = 1; i < n1; i++) {
+		edata_list_active_append(&list, &e1[i]);
+		sec_dalloc(tsdn, &tdata.sec, &list, 0);
+		edata_list_active_init(&list);
+	}
+	expect_zu_lt(atomic_load_zu(&cold_bin->bytes_cur, ATOMIC_RELAXED),
+	    cold_before, "Clock eviction should drain cold bin without BG thread");
+	expect_zu_gt(atomic_load_zu(&hot_bin->bytes_cur, ATOMIC_RELAXED), 0,
+	    "Hot bin should retain inventory");
+
+	/*
+	 * 2) Multi-epoch thrashing grows budget_cur from budget_min up to
+	 * budget_max (= 2 * max_b here) and caps strictly at budget_max.
+	 */
+	size_t budget_max = opts.nshards * opts.max_bytes * 2;
+	size_t ncap = budget_max / sz1 + 8;
+	edata_t *ecap = (edata_t *)mallocx(sizeof(edata_t) * ncap, 0);
+	assert_ptr_not_null(ecap, "");
+	for (size_t i = 0; i < ncap; i++) {
+		edata_init_test_size(&ecap[i], sz1);
+	}
+	for (unsigned round = 0; round < 8; round++) {
+		sec_flush(tsdn, &tdata.sec, &list);
+		edata_list_active_init(&list);
+		/* Generate >102 misses (>5% of 2048-op epoch). */
+		for (unsigned m = 0; m < 192; m++) {
+			expect_ptr_null(sec_alloc(tsdn, &tdata.sec, sz1, 0), "");
+		}
+		/* Overflow current budget to trigger evictions. */
+		size_t cur_b = atomic_load_zu(
+		    &tdata.sec.budget_cur, ATOMIC_RELAXED);
+		size_t fill_n = cur_b / sz1 + 4;
+		if (fill_n > ncap) {
+			fill_n = ncap;
+		}
+		for (size_t i = 0; i < fill_n; i++) {
+			edata_list_active_append(&list, &ecap[i]);
+			sec_dalloc(tsdn, &tdata.sec, &list, 0);
+			edata_list_active_init(&list);
+		}
+		/* Complete the 2048-op epoch via alloc hits. */
+		for (unsigned k = 0; k < 2048; k++) {
+			edata_t *got = sec_alloc(tsdn, &tdata.sec, sz1, 0);
+			if (got == NULL) {
+				break;
+			}
+			edata_list_active_append(&list, got);
+			sec_dalloc(tsdn, &tdata.sec, &list, 0);
+			edata_list_active_init(&list);
+		}
+		expect_zu_le(
+		    atomic_load_zu(&tdata.sec.budget_cur, ATOMIC_RELAXED),
+		    budget_max, "budget_cur must never exceed budget_max");
+	}
+	expect_zu_eq(atomic_load_zu(&tdata.sec.budget_cur, ATOMIC_RELAXED),
+	    budget_max, "Repeated thrashing epochs should reach budget_max");
+
+	/*
+	 * 3) BG idle trim drains stopped bursty bins and steps budget_cur down.
+	 */
+	size_t before_trim_b = atomic_load_zu(
+	    &tdata.sec.budget_cur, ATOMIC_RELAXED);
+	sec_flush(tsdn, &tdata.sec, &list);
+	edata_list_active_init(&list);
+	edata_list_active_append(&list, &ecap[0]);
+	sec_dalloc(tsdn, &tdata.sec, &list, 0);
+	sec_trim(tsdn, &tdata.sec, &list);
+	sec_trim(tsdn, &tdata.sec, &list);
+	expect_zu_eq(atomic_load_zu(&tdata.sec.bytes_total, ATOMIC_RELAXED), 0,
+	    "Idle sec_trim should drain bursty stopped bins completely");
+	expect_zu_lt(atomic_load_zu(&tdata.sec.budget_cur, ATOMIC_RELAXED),
+	    before_trim_b, "Idle sec_trim should step budget_cur down");
+
+	/* 4) External budget cap (e.g. HPA allowed_dirty) clamps budget_cur. */
+	sec_budget_cap_set(&tdata.sec, floor);
+	sec_trim(tsdn, &tdata.sec, &list);
+	expect_zu_le(atomic_load_zu(&tdata.sec.budget_cur, ATOMIC_RELAXED),
+	    floor, "External budget_cap should clamp budget_cur down");
+
+	sec_flush(tsdn, &tdata.sec, &list);
+	dallocx(ecap, 0);
+	dallocx(e2, 0);
+	dallocx(e1, 0);
+	destroy_test_data(tsdn, &tdata);
+}
+TEST_END
+
+TEST_BEGIN(test_sec_class_shard_shrink) {
+	test_data_t tdata;
+	sec_opts_t  opts = {0};
+	opts.nshards = 4;
+	opts.max_alloc = 2 * PAGE;
+	opts.max_bytes = 64 * PAGE;
+
+	tsdn_t *tsdn = tsd_tsdn(tsd_fetch());
+	test_data_init(tsdn, &tdata, &opts);
+
+	/* Every size class starts at 1 active shard. */
+	expect_u_eq(atomic_load_u(&tdata.sec.classes[0].active_nshards,
+	    ATOMIC_RELAXED), 1U, "Class 0 should start at 1 active shard");
+	expect_u_eq(atomic_load_u(&tdata.sec.classes[1].active_nshards,
+	    ATOMIC_RELAXED), 1U, "Class 1 should start at 1 active shard");
+
+	/* Simulate class 0 having scaled up to 4 shards while class 1 stayed at 1. */
+	atomic_store_u(&tdata.sec.classes[0].active_nshards, 4U,
+	    ATOMIC_RELAXED);
+
+	/* Populate retired-candidate shards 2 & 3 on class 0. */
+	edata_t edatas[2];
+	edata_init_test_size(&edatas[0], PAGE);
+	edata_init_test_size(&edatas[1], PAGE);
+	edata_list_active_t list;
+	edata_list_active_init(&list);
+	edata_list_active_append(&list, &edatas[0]);
+	sec_dalloc(tsdn, &tdata.sec, &list, 2);
+	edata_list_active_init(&list);
+	edata_list_active_append(&list, &edatas[1]);
+	sec_dalloc(tsdn, &tdata.sec, &list, 3);
+	expect_zu_eq(
+	    atomic_load_zu(&tdata.sec.bins[2 * tdata.sec.npsizes].bytes_cur,
+	        ATOMIC_RELAXED),
+	    PAGE, "Shard 2 should hold 1 extent before shrink");
+
+	/* High contention (>= 1%) resets the shrink streak and keeps 4 shards. */
+	atomic_store_zu(&tdata.sec.classes[0].trim_lock_ops, 1000,
+	    ATOMIC_RELAXED);
+	atomic_store_zu(&tdata.sec.classes[0].trim_lock_contended, 20,
+	    ATOMIC_RELAXED);
+	edata_list_active_init(&list);
+	sec_trim(tsdn, &tdata.sec, &list);
+	expect_u_eq(atomic_load_u(&tdata.sec.classes[0].active_nshards,
+	    ATOMIC_RELAXED), 4U, "Contended class must not shrink");
+
+	/* 3 consecutive low-contention (<1%) sweeps halve 4 -> 2 and drain shards 2 & 3. */
+	for (unsigned k = 0; k < 3; k++) {
+		edata_list_active_init(&list);
+		sec_trim(tsdn, &tdata.sec, &list);
+	}
+	expect_u_eq(atomic_load_u(&tdata.sec.classes[0].active_nshards,
+	    ATOMIC_RELAXED), 2U, "3 quiet sweeps should halve 4 -> 2 shards");
+	expect_zu_eq(
+	    atomic_load_zu(&tdata.sec.bins[2 * tdata.sec.npsizes].bytes_cur,
+	        ATOMIC_RELAXED),
+	    0, "Retired shard 2 must be drained completely");
+	expect_zu_eq(
+	    atomic_load_zu(&tdata.sec.bins[3 * tdata.sec.npsizes].bytes_cur,
+	        ATOMIC_RELAXED),
+	    0, "Retired shard 3 must be drained completely");
+
+	/* 3 more quiet sweeps halve 2 -> 1 while class 1 remains untouched at 1. */
+	for (unsigned k = 0; k < 3; k++) {
+		edata_list_active_init(&list);
+		sec_trim(tsdn, &tdata.sec, &list);
+	}
+	expect_u_eq(atomic_load_u(&tdata.sec.classes[0].active_nshards,
+	    ATOMIC_RELAXED), 1U, "3 more quiet sweeps should halve 2 -> 1");
+	expect_u_eq(atomic_load_u(&tdata.sec.classes[1].active_nshards,
+	    ATOMIC_RELAXED), 1U, "Class 1 stays at 1");
+
+	edata_list_active_init(&list);
+	sec_flush(tsdn, &tdata.sec, &list);
+	destroy_test_data(tsdn, &tdata);
+}
+TEST_END
+
 int
 main(void) {
 	return test(test_max_nshards_option_zero,
 	    test_max_alloc_option_too_small, test_sec_fill, test_sec_alloc,
 	    test_sec_dalloc, test_sec_pinned_stats, test_max_bytes_too_low,
 	    test_sec_flush, test_sec_stats, test_sec_multishard,
-	    test_sec_trim_disabled, test_sec_trim_overflow,
-	    test_sec_trim_low_water,
+	    test_sec_trim_overflow, test_sec_trim_low_water,
 	    test_sec_trim_half_low_water_rounding,
 	    test_sec_trim_return_only_and_flush, test_sec_trim_contended_bin,
-	    test_sec_concurrent_trim_fill, test_sec_mutex_stats_reset);
+	    test_sec_concurrent_trim_fill, test_sec_mutex_stats_reset,
+	    test_sec_dynamic_limit,
+	    test_sec_class_shard_shrink);
 }

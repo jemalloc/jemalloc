@@ -97,6 +97,7 @@ hpa_shard_init(tsdn_t *tsdn, hpa_shard_t *shard, hpa_central_t *central,
 	shard->synced_ndirty = 0;
 	shard->npending_purge = 0;
 	nstime_init_zero(&shard->last_purge);
+	nstime_init_zero(&shard->last_sec_trim);
 	nstime_init_zero(&shard->last_time_work_attempted);
 
 	shard->stats.npurge_passes = 0;
@@ -654,27 +655,79 @@ hpa_update_time_work_attempted(tsdn_t *tsdn, hpa_shard_t *shard) {
  * Execution of deferred work is forced if it's triggered by an explicit
  * hpa_shard_do_deferred_work() call.
  */
+#define MIN_SEC_TRIM_INTERVAL_MS 60000
+
+static inline uint64_t
+hpa_sec_trim_interval_ms(const hpa_shard_t *shard) {
+	uint64_t base_ms =
+	    shard->opts.min_purge_interval_ms > MIN_SEC_TRIM_INTERVAL_MS
+	        ? (uint64_t)shard->opts.min_purge_interval_ms
+	        : MIN_SEC_TRIM_INTERVAL_MS;
+	return timer_scale_apply(base_ms);
+}
+
+static void
+hpa_shard_maybe_trim_sec_locked(tsdn_t *tsdn, hpa_shard_t *shard) {
+	malloc_mutex_assert_owner(tsdn, &shard->mtx);
+	uint64_t trim_interval_ms = hpa_sec_trim_interval_ms(shard);
+	if (nstime_ns(&shard->last_sec_trim) != 0
+	    && shard->central->hooks.ms_since(&shard->last_sec_trim)
+	        < trim_interval_ms) {
+		return;
+	}
+	shard->central->hooks.curtime(
+	    &shard->last_sec_trim, /* first_reading */ true);
+	/*
+	 * No need to hold the HPA shard lock while collecting extents to flush.
+	 */
+	edata_list_active_t to_flush;
+	malloc_mutex_unlock(tsdn, &shard->mtx);
+	edata_list_active_init(&to_flush);
+	sec_trim(tsdn, &shard->sec, &to_flush);
+	if (!edata_list_active_empty(&to_flush)) {
+		bool generated;
+		hpa_dalloc_batch(tsdn, shard, &to_flush, &generated);
+	}
+	malloc_mutex_lock(tsdn, &shard->mtx);
+}
+
+/*
+ * Cap SEC memory at 1/8 (12.5%) of this HPA shard's allowed dirty budget so
+ * tight dirty_mult configs automatically tighten SEC while perf-oriented
+ * configs allow a larger amortization cache without eating purge headroom.
+ */
+#define HPA_SEC_DIRTY_BUDGET_SHIFT 3U
+
+static inline void
+hpa_shard_update_sec_cap_locked(hpa_shard_t *shard) {
+	if (!sec_is_used(&shard->sec)) {
+		return;
+	}
+	size_t active_bytes = psset_nactive(&shard->psset) * PAGE;
+	size_t cap;
+	if (shard->opts.dirty_mult == (fxp_t)-1) {
+		cap = active_bytes >> (HPA_SEC_DIRTY_BUDGET_SHIFT + 2U);
+	} else {
+		size_t allowed_dirty = fxp_mul_frac(
+		    active_bytes, shard->opts.dirty_mult);
+		cap = allowed_dirty >> HPA_SEC_DIRTY_BUDGET_SHIFT;
+	}
+	sec_budget_cap_set(&shard->sec, max_zu(cap, 1));
+}
+
 static void
 hpa_shard_maybe_do_deferred_work(
     tsdn_t *tsdn, hpa_shard_t *shard, bool forced) {
 	malloc_mutex_assert_owner(tsdn, &shard->mtx);
 	hpa_shard_sync_shared_dirty_locked(tsdn, shard);
+	hpa_shard_update_sec_cap_locked(shard);
 	if (!forced && shard->opts.deferral_allowed) {
 		return;
 	}
 
 	if (forced && shard->opts.deferral_allowed
-	    && shard->sec.opts.experimental_trim && sec_is_used(&shard->sec)) {
-		/* No need to hold the HPA shard lock while collecting extents to flush. */
-		edata_list_active_t to_flush;
-		malloc_mutex_unlock(tsdn, &shard->mtx);
-		edata_list_active_init(&to_flush);
-		sec_trim(tsdn, &shard->sec, &to_flush);
-		if (!edata_list_active_empty(&to_flush)) {
-			bool generated;
-			hpa_dalloc_batch(tsdn, shard, &to_flush, &generated);
-		}
-		malloc_mutex_lock(tsdn, &shard->mtx);
+	    && sec_is_used(&shard->sec)) {
+		hpa_shard_maybe_trim_sec_locked(tsdn, shard);
 	}
 	hpa_update_time_work_attempted(tsdn, shard);
 
