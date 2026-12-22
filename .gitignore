@@ -44,8 +44,10 @@
 
 /src/*.[od]
 /src/*.sym
+/src/*.sym.raw
 /src/os/*.[od]
 /src/os/*.sym
+/src/os/*.sym.raw
 
 # These are semantically meaningful for clangd and related tooling.
 /build/
