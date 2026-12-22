@@ -4,7 +4,11 @@
  * pvalloc(size) rounds size up to a page multiple. For sizes within a page
  * of SIZE_MAX the rounded value wraps to 0, and jemalloc then returns the
  * smallest allocation instead of failing. glibc and mimalloc return NULL.
+ *
+ * pvalloc is only exported where configure finds it, so the test is compiled
+ * only in that case (Windows builds do not have it).
  */
+#ifdef JEMALLOC_OVERRIDE_PVALLOC
 TEST_BEGIN(test_pvalloc_near_size_max) {
 	size_t sizes[] = {
 		SIZE_MAX,
@@ -26,3 +30,9 @@ int
 main(void) {
 	return test(test_pvalloc_near_size_max);
 }
+#else
+int
+main(void) {
+	return 0;
+}
+#endif
