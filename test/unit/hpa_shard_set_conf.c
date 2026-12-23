@@ -8,22 +8,16 @@
  * hpa_shard_sets_nshards twice; the second occurrence must replace the first.
  */
 TEST_BEGIN(test_options_parsed) {
-	expect_true(opt_hpa_shard_sets, "hpa_shard_sets not parsed");
+	expect_true(hpa_shard_sets_config_enabled(&opt_hpa_shard_sets_nshards),
+	    "hpa_shard_sets_nshards not enabled");
+	expect_d_eq(opt_hpa_shard_sets_nshards.mode, hpa_shard_sets_mode_fixed,
+	    "");
 
 	unsigned expected[HPA_SHARD_SET_NBANDS] = {4, 4, 0, 2};
 	for (unsigned i = 0; i < HPA_SHARD_SET_NBANDS; i++) {
 		expect_u_eq(opt_hpa_shard_sets_nshards.nshards[i], expected[i],
 		    "hpa_shard_sets_nshards band %u", i);
 	}
-}
-TEST_END
-
-TEST_BEGIN(test_options_readback) {
-	bool   enabled;
-	size_t sz = sizeof(enabled);
-	expect_d_eq(mallctl("opt.hpa_shard_sets", &enabled, &sz, NULL, 0), 0,
-	    "");
-	expect_true(enabled, "");
 }
 TEST_END
 
@@ -113,13 +107,26 @@ TEST_BEGIN(test_parse_replaces_layout) {
 	expect_false(parse("4|4|2|2", &config), "");
 	/* A parse replaces the earlier layout rather than merging with it. */
 	expect_false(parse("8", &config), "");
+	expect_d_eq(config.mode, hpa_shard_sets_mode_fixed, "");
 	expect_nshards(&config, "8", expected);
+
+	/* "auto" enables dynamic 4-band sizing and clears the prior layout. */
+	unsigned none[HPA_SHARD_SET_NBANDS] = {0};
+	expect_false(parse("auto", &config), "");
+	expect_d_eq(config.mode, hpa_shard_sets_mode_auto, "");
+	expect_true(hpa_shard_sets_config_enabled(&config), "");
+	expect_nshards(&config, "auto", none);
+
+	/* "disabled" turns shard sets back off and clears the prior layout. */
+	expect_false(parse("disabled", &config), "");
+	expect_d_eq(config.mode, hpa_shard_sets_mode_disabled, "");
+	expect_false(hpa_shard_sets_config_enabled(&config), "");
+	expect_nshards(&config, "disabled", none);
 }
 TEST_END
 
 int
 main(void) {
-	return test(test_options_parsed, test_options_readback,
-	    test_parse_valid, test_parse_malformed,
+	return test(test_options_parsed, test_parse_valid, test_parse_malformed,
 	    test_parse_replaces_layout);
 }

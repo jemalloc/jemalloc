@@ -401,6 +401,11 @@ TEST_BEGIN(test_layout) {
 		malloc_snprintf(name, sizeof(name), "%s.nshards", prefix);
 		expect_u_eq(read_unsigned(name), sets->sets[i].nshards,
 		    "set %u's nshards", i);
+		malloc_snprintf(
+		    name, sizeof(name), "%s.active_nshards", prefix);
+		expect_u_eq(read_unsigned(name),
+		    hpa_shard_set_active_nshards(&sets->sets[i]),
+		    "set %u's active_nshards", i);
 
 		/* Whether each slot has a shard, and no slot past the last. */
 		unsigned nshards = sets->sets[i].nshards;

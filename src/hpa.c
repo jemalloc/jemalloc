@@ -96,6 +96,8 @@ hpa_shard_init(tsdn_t *tsdn, hpa_shard_t *shard, hpa_central_t *central,
 	shard->synced_nactive = 0;
 	shard->synced_ndirty = 0;
 	shard->npending_purge = 0;
+	shard->nlock_ops = 0;
+	shard->nlock_contended = 0;
 	nstime_init_zero(&shard->last_purge);
 	nstime_init_zero(&shard->last_time_work_attempted);
 
@@ -173,6 +175,42 @@ hpa_shard_stats_merge(
 	malloc_mutex_unlock(tsdn, &shard->grow_mtx);
 
 	sec_stats_merge(tsdn, &shard->sec, &dst->secstats);
+}
+
+void
+hpa_shard_contention_take(tsdn_t *tsdn, hpa_shard_t *shard, uint64_t *nops_out,
+    uint64_t *ncontended_out, size_t *nactive_out) {
+	malloc_mutex_lock(tsdn, &shard->mtx);
+	*nops_out = shard->nlock_ops;
+	*ncontended_out = shard->nlock_contended;
+	*nactive_out = psset_nactive(&shard->psset);
+	shard->nlock_ops = 0;
+	shard->nlock_contended = 0;
+	malloc_mutex_unlock(tsdn, &shard->mtx);
+}
+
+bool
+hpa_shard_has_contention(tsdn_t *tsdn, hpa_shard_t *shard) {
+	malloc_mutex_lock(tsdn, &shard->mtx);
+	bool contended = shard->nlock_contended > 0;
+	malloc_mutex_unlock(tsdn, &shard->mtx);
+	return contended;
+}
+
+/*
+ * Acquires shard->mtx and records worker lock contention.  Returns true only on
+ * the 0 -> 1 transition of nlock_contended so callers can wake an indefinitely
+ * sleeping background thread at most once per sampling window.
+ */
+static inline bool
+hpa_shard_lock_tracked(tsdn_t *tsdn, hpa_shard_t *shard) {
+	bool first_contended = false;
+	if (malloc_mutex_lock_contended(tsdn, &shard->mtx)) {
+		first_contended = (shard->nlock_contended == 0);
+		shard->nlock_contended++;
+	}
+	shard->nlock_ops++;
+	return first_contended;
 }
 
 static bool
@@ -846,10 +884,13 @@ static size_t
 hpa_try_alloc_batch_no_grow(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
     size_t min_nallocs, size_t max_nallocs, bool update_min_max_stats,
     bool *oom, edata_list_active_t *results, bool *deferred_work_generated) {
-	malloc_mutex_lock(tsdn, &shard->mtx);
+	bool         first_contended = hpa_shard_lock_tracked(tsdn, shard);
 	const size_t nsuccess = hpa_try_alloc_batch_no_grow_locked(tsdn, shard,
 	    size, min_nallocs, max_nallocs, update_min_max_stats, oom, results,
 	    deferred_work_generated);
+	if (first_contended) {
+		*deferred_work_generated = true;
+	}
 	malloc_mutex_unlock(tsdn, &shard->mtx);
 	return nsuccess;
 }
@@ -918,7 +959,7 @@ hpa_reserve_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 	 * while doing deferred work, but this is an uncommon path; the
 	 * simplicity is worth it.
 	 */
-	malloc_mutex_lock(tsdn, &shard->mtx);
+	bool first_contended = hpa_shard_lock_tracked(tsdn, shard);
 	/* Publish the owner before the pageslab is reachable in the psset. */
 	hpdata_shard_set(ps, shard);
 	psset_insert(&shard->psset, ps);
@@ -928,6 +969,9 @@ hpa_reserve_batch_psset(tsdn_t *tsdn, hpa_shard_t *shard, size_t size,
 	    min_nallocs - nsuccess, max_nallocs - nsuccess,
 	    /* update_min_max_stats */ false, &oom, results,
 	    deferred_work_generated);
+	if (first_contended) {
+		*deferred_work_generated = true;
+	}
 	malloc_mutex_unlock(tsdn, &shard->mtx);
 
 	malloc_mutex_unlock(tsdn, &shard->grow_mtx);
@@ -1114,14 +1158,15 @@ hpa_dalloc_batch(tsdn_t *tsdn, hpa_shard_t *shard, edata_list_active_t *list,
 		hpa_dalloc_prepare_unlocked(tsdn, shard, edata);
 	}
 
-	malloc_mutex_lock(tsdn, &shard->mtx);
+	bool first_contended = hpa_shard_lock_tracked(tsdn, shard);
 	/* Now, remove from the list. */
 	while ((edata = edata_list_active_first(list)) != NULL) {
 		edata_list_active_remove(list, edata);
 		hpa_dalloc_locked(tsdn, shard, edata);
 	}
 	hpa_shard_maybe_do_deferred_work(tsdn, shard, /* forced */ false);
-	*deferred_work_generated = hpa_shard_has_deferred_work(tsdn, shard);
+	*deferred_work_generated = first_contended
+	    || hpa_shard_has_deferred_work(tsdn, shard);
 
 	malloc_mutex_unlock(tsdn, &shard->mtx);
 }
@@ -1175,7 +1220,7 @@ hpa_expand(tsdn_t *tsdn, hpa_shard_t *shard, edata_t *edata, size_t old_size,
 		return true;
 	}
 
-	malloc_mutex_lock(tsdn, &shard->mtx);
+	bool first_contended = hpa_shard_lock_tracked(tsdn, shard);
 	if (!hpdata_alloc_allowed_get(ps)
 	    || !hpdata_range_free(ps, past, expand_amount)) {
 		malloc_mutex_unlock(tsdn, &shard->mtx);
@@ -1189,7 +1234,8 @@ hpa_expand(tsdn_t *tsdn, hpa_shard_t *shard, edata_t *edata, size_t old_size,
 	hpa_update_purge_hugify_eligibility(tsdn, shard, ps);
 	psset_alloc_update_end(&shard->psset, ps, &update);
 	hpa_shard_maybe_do_deferred_work(tsdn, shard, /* forced */ false);
-	*deferred_work_generated = hpa_shard_has_deferred_work(tsdn, shard);
+	*deferred_work_generated = first_contended
+	    || hpa_shard_has_deferred_work(tsdn, shard);
 	malloc_mutex_unlock(tsdn, &shard->mtx);
 
 	/* No one else can claim the added pages, so no lock is needed. */
@@ -1203,13 +1249,14 @@ hpa_shrink(tsdn_t *tsdn, hpa_shard_t *shard, edata_t *edata, size_t old_size,
 	/* Move the end mapping before another thread can allocate the tail. */
 	emap_resize(tsdn, shard->emap, edata, new_size);
 	hpdata_t *ps = edata_ps_get(edata);
-	malloc_mutex_lock(tsdn, &shard->mtx);
+	bool      first_contended = hpa_shard_lock_tracked(tsdn, shard);
 	hpa_unreserve_locked(
 	    tsdn, shard, ps, edata_past_get(edata), old_size - new_size);
 	JE_USDT(jemalloc, hpa_shrink, 5, shard->ind, edata_base_get(edata),
 	    new_size, hpdata_nactive_get(ps), hpdata_age_get(ps));
 	hpa_shard_maybe_do_deferred_work(tsdn, shard, /* forced */ false);
-	*deferred_work_generated = hpa_shard_has_deferred_work(tsdn, shard);
+	*deferred_work_generated = first_contended
+	    || hpa_shard_has_deferred_work(tsdn, shard);
 	malloc_mutex_unlock(tsdn, &shard->mtx);
 }
 
