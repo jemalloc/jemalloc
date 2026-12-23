@@ -332,6 +332,7 @@ TESTS_UNIT := \
 	$(srcroot)test/unit/stats.c \
 	$(srcroot)test/unit/stats_prefix.c \
 	$(srcroot)test/unit/stats_print.c \
+	$(srcroot)test/unit/stats_sanity.c \
 	$(srcroot)test/unit/sz.c \
 	$(srcroot)test/unit/tcache_init.c \
 	$(srcroot)test/unit/tcache_max.c \
