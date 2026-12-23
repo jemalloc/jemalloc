@@ -171,6 +171,12 @@ TEST_BEGIN(test_guarded_decay) {
 		    "Expected purging to occur");
 		expect_u64_eq(get_arena_muzzy_npurge(arena_ind), 0,
 		    "Expected purging to occur");
+		if (!opt_retain) {
+			pac_t *pac =
+			    &arena_get(tsdn, arena_ind, false)->pa_shard.pac;
+			expect_zu_eq(pac_mapped(pac), 0,
+			    "Purging should unmap the guard pages too");
+		}
 	}
 
 	if (opt_retain) {
