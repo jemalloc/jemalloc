@@ -228,6 +228,7 @@ bool     arena_init_huge(tsdn_t *tsdn, arena_t *a0);
 bool     arena_ind_is_huge(unsigned ind);
 arena_t *arena_choose_huge(tsd_t *tsd);
 bool   arena_boot(sc_data_t *sc_data, base_t *base, bool hpa);
+size_t   arena_hpa_eden_len_get(void);
 void  *arena_locality_hint(tsdn_t *tsdn, arena_t *arena, szind_t szind);
 void   arena_cache_bin_array_register(tsdn_t *tsdn, arena_t *arena,
        cache_bin_array_descriptor_t *desc);

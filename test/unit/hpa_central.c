@@ -206,7 +206,7 @@ TEST_BEGIN(test_hpa_central_extract_eden) {
 	}
 
 	expect_ptr_null(central.eden, "Exact final extraction should empty eden");
-	expect_zu_eq(0, central.eden_len,
+	expect_zu_eq(0, hpa_central_eden_len_get(&central),
 	    "Exact final extraction should clear eden length");
 	expect_u_eq(1, hpa_test_map_calls,
 	    "All pageslabs should come from one eden mapping");
