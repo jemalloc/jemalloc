@@ -660,6 +660,11 @@ pac_decay_stashed(tsdn_t *tsdn, pac_t *pac, decay_t *decay,
 			}
 			JEMALLOC_FALLTHROUGH;
 		case extent_state_muzzy:
+			/* Without retain, the guard pages are released too. */
+			if (edata_guarded_get(edata)
+			    && !ehooks_dalloc_will_fail(ehooks)) {
+				nunmapped += SAN_PAGE_GUARDS_SIZE >> LG_PAGE;
+			}
 			if (already_purged) {
 				extent_dalloc_wrapper_purged(
 				    tsdn, pac, ehooks, edata);

@@ -63,6 +63,10 @@ san_bump_alloc(tsdn_t *tsdn, san_bump_alloc_t *sba, pac_t *pac,
 	malloc_mutex_unlock(tsdn, &sba->mtx);
 
 	if (to_destroy != NULL) {
+		if (config_stats) {
+			atomic_fetch_sub_zu(&pac->stats->pac_mapped,
+			    edata_size_get(to_destroy), ATOMIC_RELAXED);
+		}
 		extent_destroy_wrapper(tsdn, pac, ehooks, to_destroy);
 	}
 
@@ -71,6 +75,10 @@ san_bump_alloc(tsdn_t *tsdn, san_bump_alloc_t *sba, pac_t *pac,
 
 	if (extent_commit_zero(tsdn, ehooks, edata, /* commit */ true, zero,
 	        /* growing_retained */ false)) {
+		if (config_stats) {
+			atomic_fetch_sub_zu(&pac->stats->pac_mapped,
+			    edata_size_get(edata), ATOMIC_RELAXED);
+		}
 		extent_record(tsdn, pac, ehooks, &pac->ecache_retained, edata);
 		return NULL;
 	}
@@ -100,6 +108,10 @@ san_bump_grow_locked(tsdn_t *tsdn, san_bump_alloc_t *sba, pac_t *pac,
 	    /* growing_retained */ true);
 	if (sba->curr_reg == NULL) {
 		return true;
+	}
+	if (config_stats) {
+		atomic_fetch_add_zu(
+		    &pac->stats->pac_mapped, alloc_size, ATOMIC_RELAXED);
 	}
 	return false;
 }
