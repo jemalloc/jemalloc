@@ -3,8 +3,10 @@
 
 #include "jemalloc/internal/jemalloc_preamble.h"
 #include "jemalloc/internal/arena_stats.h"
+#include "jemalloc/internal/assert.h"
 #include "jemalloc/internal/background_thread.h"
 #include "jemalloc/internal/bin_stats.h"
+#include "jemalloc/internal/hpa.h"
 #include "jemalloc/internal/jemalloc_internal_types.h"
 #include "jemalloc/internal/malloc_io.h"
 #include "jemalloc/internal/mutex_prof.h"
@@ -76,6 +78,30 @@ typedef struct ctl_hpa_shard_s {
 	ctl_hpa_stats_t stats;
 } ctl_hpa_shard_t;
 
+/* Allocated together when a global shard is created, if stats are enabled. */
+typedef struct ctl_hpa_shard_container_s {
+	hpa_shard_t shard;
+	ctl_hpa_shard_t ctl;
+} ctl_hpa_shard_container_t;
+
+/* The size to allocate for a shard of the global HPA shard sets. */
+static inline size_t
+ctl_hpa_shard_alloc_size(void) {
+	return config_stats ? sizeof(ctl_hpa_shard_container_t)
+	                    : sizeof(hpa_shard_t);
+}
+
+/*
+ * The ctl record of a shard of the global HPA shard sets, allocated with
+ * ctl_hpa_shard_alloc_size(): in stats builds, the shard is the first member
+ * of its container.
+ */
+static inline ctl_hpa_shard_t *
+ctl_hpa_shard_record(hpa_shard_t *shard) {
+	assert(config_stats);
+	return &((ctl_hpa_shard_container_t *)shard)->ctl;
+}
+
 /* ctl stats of a global HPA shard sets (stats.hpa_shard_sets.<i>). */
 typedef struct ctl_hpa_shard_set_s {
 	/* The largest usable size the set serves, inclusive. */
@@ -83,8 +109,8 @@ typedef struct ctl_hpa_shard_set_s {
 	unsigned nshards;
 	/* The set's shards added up. */
 	ctl_hpa_stats_t stats;
-	/* The set's nshards shards, created or not. */
-	ctl_hpa_shard_t *shards;
+	/* The live set's shard pointers; NULL entries have no ctl record. */
+	atomic_p_t *shards;
 } ctl_hpa_shard_set_t;
 
 typedef struct ctl_stats_s {

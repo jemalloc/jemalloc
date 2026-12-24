@@ -545,30 +545,24 @@ stats_gather_global(stats_global_t *g) {
 }
 
 /*
- * Fills initialized[narenas] and *destroyed_initialized; returns the number of
- * initialized arenas.
+ * Fills initialized[narenas] and *destroyed_initialized.
  */
-static unsigned
-stats_gather_arenas_initialized(unsigned narenas, bool *initialized,
-    bool *destroyed_initialized) {
+static void
+stats_gather_arenas_initialized(
+    unsigned narenas, bool *initialized, bool *destroyed_initialized) {
 	size_t mib[3];
 	size_t miblen = sizeof(mib) / sizeof(size_t);
 	size_t sz;
-	unsigned ninitialized = 0;
 
 	xmallctlnametomib("arena.0.initialized", mib, &miblen);
 	for (unsigned i = 0; i < narenas; i++) {
 		mib[1] = i;
 		sz = sizeof(bool);
 		xmallctlbymib(mib, miblen, &initialized[i], &sz, NULL, 0);
-		if (initialized[i]) {
-			ninitialized++;
-		}
 	}
 	mib[1] = MALLCTL_ARENAS_DESTROYED;
 	sz = sizeof(bool);
 	xmallctlbymib(mib, miblen, destroyed_initialized, &sz, NULL, 0);
-	return ninitialized;
 }
 
 /******************************************************************************/
@@ -2854,15 +2848,15 @@ stats_print_runtime_stats(emitter_t *emitter, bool merged, bool destroyed,
 	CTL_GET("arenas.narenas", &narenas, unsigned);
 	VARIABLE_ARRAY_UNSAFE(bool, initialized, narenas);
 	bool destroyed_initialized;
-	unsigned ninitialized = stats_gather_arenas_initialized(narenas,
-	    initialized, &destroyed_initialized);
+	stats_gather_arenas_initialized(
+	    narenas, initialized, &destroyed_initialized);
 
 	emitter_json_object_kv_begin(emitter, "stats.arenas");
 
 	/* Merged stats. */
-	if (merged && (ninitialized > 1 || !unmerged)) {
+	if (merged) {
 		stats_print_one_arena(emitter, MALLCTL_ARENAS_ALL, "merged",
-		    "Merged arenas stats:\n", bins, large, mutex, extents, hpa);
+		    "Aggregated stats:\n", bins, large, mutex, extents, hpa);
 	}
 
 	/* Destroyed stats. */

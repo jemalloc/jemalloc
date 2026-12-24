@@ -32,10 +32,10 @@ TEST_BEGIN(test_hpa_background_thread_a0_initialized) {
 	    "Arena 0 should be on the HPA shard sets if they are on");
 	expect_true(atomic_load_b(&a0->pa_shard.use_hpa, ATOMIC_RELAXED),
 	    "Arena 0 should use the HPA");
-	expect_b_eq(a0->pa_shard.ever_used_hpa, !on_sets,
+	expect_b_eq(a0->pa_shard.hpa != NULL, !on_sets,
 	    "Arena 0 should have an HPA shard of its own unless on the sets");
 	if (!on_sets) {
-		bool deferral_allowed = a0->pa_shard.hpa.opts.deferral_allowed;
+		bool deferral_allowed = a0->pa_shard.hpa->opts.deferral_allowed;
 		expect_true(deferral_allowed,
 		    "Should have deferral_allowed option enabled for arena #0");
 	}
@@ -240,6 +240,188 @@ TEST_BEGIN(test_hpa_background_thread_enable_disable) {
 }
 TEST_END
 
+/* Times arena_ind's background thread went to sleep. */
+static uint64_t
+get_n_runs(unsigned arena_ind) {
+	background_thread_info_t *info = background_thread_info_get(arena_ind);
+	malloc_mutex_lock(tsdn_fetch(), &info->mtx);
+	uint64_t n_runs = info->tot_n_runs;
+	malloc_mutex_unlock(tsdn_fetch(), &info->mtx);
+	return n_runs;
+}
+
+/*
+ * Waits up to 2s for arena_ind's background thread to sleep with no deadline,
+ * and returns get_n_runs(arena_ind).  A thread just woken still looks idle
+ * until it runs, so nothing should wake it right before the call.
+ */
+static uint64_t
+wait_until_idle(unsigned arena_ind) {
+	background_thread_info_t *info = background_thread_info_get(arena_ind);
+	for (unsigned i = 0;
+	    i < 200 && !background_thread_indefinite_sleep(info); i++) {
+		sleep_ns(10 * 1000 * 1000);
+	}
+	assert_true(background_thread_indefinite_sleep(info),
+	    "Thread did not become idle");
+	return get_n_runs(arena_ind);
+}
+
+/*
+ * Waits up to 2s for arena_ind's background thread to go back to sleep after
+ * n_runs.
+ */
+static bool
+wait_until_ran(unsigned arena_ind, uint64_t n_runs) {
+	for (unsigned i = 0; i < 200 && get_n_runs(arena_ind) == n_runs; i++) {
+		sleep_ns(10 * 1000 * 1000);
+	}
+	return get_n_runs(arena_ind) != n_runs;
+}
+
+TEST_BEGIN(test_hpa_large_alloc_wakes) {
+	test_skip_if(!config_stats || !hpa_supported() || !have_background_thread
+	    || san_guard_enabled());
+	/*
+	 * One large extent makes its pageslab a hugification candidate.  With
+	 * no hugify delay, the thread is idle again soon after the free.
+	 */
+	size_t           usize = SC_LARGE_MINCLASS;
+	size_t           esize = usize + sz_large_pad;
+	hpa_shard_opts_t saved_opts = opt_hpa_opts;
+	opt_hpa_opts.slab_max_alloc = esize;
+	opt_hpa_opts.hugification_threshold = esize;
+	opt_hpa_opts.hugify_style = hpa_hugify_style_lazy;
+	opt_hpa_opts.hugify_delay_ms = 0;
+	unsigned arena_ind = create_arena();
+	opt_hpa_opts = saved_opts;
+
+	uint64_t n_runs = wait_until_idle(arena_ind);
+	int      flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
+	void    *p = mallocx(usize, flags);
+	assert_ptr_not_null(p, "Allocation failed");
+	expect_true(wait_until_ran(arena_ind, n_runs),
+	    "Large allocations did not wake the arena's background thread");
+	dallocx(p, flags);
+}
+TEST_END
+
+TEST_BEGIN(test_pac_large_alloc_wakes) {
+	test_skip_if(!config_stats || !hpa_supported()
+	    || !have_background_thread || san_guard_enabled()
+	    || !sz_large_size_classes_disabled());
+	/*
+	 * The PAC serves this size, above slab_max_alloc.  It falls between large
+	 * size classes, so without them the PAC allocates up to the next class
+	 * and frees the trail as dirty pages.  With no decay delay, none linger
+	 * past the test.
+	 */
+	size_t   usize = 8 * SC_LARGE_MINCLASS + PAGE;
+	unsigned arena_ind = create_arena();
+	ssize_t  decay_ms = 0;
+	char     cmd[64];
+	snprintf(cmd, sizeof(cmd), "arena.%u.dirty_decay_ms", arena_ind);
+	assert_d_eq(mallctl(cmd, NULL, NULL, &decay_ms, sizeof(decay_ms)), 0,
+	    "Unexpected mallctl() failure");
+
+	uint64_t n_runs = wait_until_idle(arena_ind);
+	int      flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
+	void    *p = mallocx(usize, flags);
+	assert_ptr_not_null(p, "Allocation failed");
+	edata_t *edata = emap_edata_lookup(tsdn_fetch(), &arena_emap_global, p);
+	assert_u_eq(edata_pai_get(edata), EXTENT_PAI_PAC, "Expected PAC");
+	expect_true(wait_until_ran(arena_ind, n_runs),
+	    "Large allocations did not wake the arena's background thread");
+	dallocx(p, flags);
+}
+TEST_END
+
+TEST_BEGIN(test_hpa_purge_wakes) {
+	test_skip_if(!config_stats || !hpa_supported() || !have_background_thread
+	    || san_guard_enabled());
+	/* An SEC keeps the freed extent until the purge flushes it. */
+	size_t           usize = SC_LARGE_MINCLASS;
+	size_t           esize = usize + sz_large_pad;
+	hpa_shard_opts_t saved_opts = opt_hpa_opts;
+	sec_opts_t       saved_sec_opts = opt_hpa_sec_opts;
+	opt_hpa_opts.slab_max_alloc = esize;
+	opt_hpa_sec_opts.nshards = 1;
+	opt_hpa_sec_opts.max_alloc = esize;
+	opt_hpa_sec_opts.max_bytes = HUGEPAGE;
+	unsigned arena_ind = create_arena();
+	opt_hpa_opts = saved_opts;
+	opt_hpa_sec_opts = saved_sec_opts;
+
+	int   flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
+	void *p = mallocx(usize, flags);
+	assert_ptr_not_null(p, "Allocation failed");
+	dallocx(p, flags);
+	uint64_t n_runs = wait_until_idle(arena_ind);
+	char     cmd[64];
+	snprintf(cmd, sizeof(cmd), "arena.%u.purge", arena_ind);
+	assert_d_eq(mallctl(cmd, NULL, NULL, NULL, 0), 0, "Purge failed");
+	expect_true(wait_until_ran(arena_ind, n_runs),
+	    "The purge did not wake the arena's background thread");
+}
+TEST_END
+
+TEST_BEGIN(test_hpa_sets_wake_follows_component) {
+	test_skip_if(!config_stats || !opt_hpa_shard_sets || !hpa_supported()
+	    || !have_background_thread || san_guard_enabled()
+	    || SC_LARGE_MINCLASS + sz_large_pad > opt_hpa_opts.slab_max_alloc);
+
+	/* On arena 1, the sets serve SC_LARGE_MINCLASS. */
+	int   flags = MALLOCX_ARENA(1) | MALLOCX_TCACHE_NONE;
+	void *p = mallocx(SC_LARGE_MINCLASS, flags);
+	assert_ptr_not_null(p, "Allocation failed");
+	edata_t *edata = emap_edata_lookup(tsdn_fetch(), &arena_emap_global, p);
+	assert_u_eq(edata_pai_get(edata), EXTENT_PAI_HPA, "Expected HPA");
+
+	/* Thread 0 drives the sets; arena 1's work goes to thread 1. */
+	assert_ptr_ne(background_thread_info_get(0),
+	    background_thread_info_get(1),
+	    "Arena 1 must have a different background thread");
+
+	/* HPA work wakes only thread 0. */
+	uint64_t sets_runs = wait_until_idle(0);
+	uint64_t arena_runs = wait_until_idle(1);
+	dallocx(p, flags);
+	expect_true(
+	    wait_until_ran(0, sets_runs), "HPA work did not wake thread 0");
+	/* Give a thread woken by mistake time to run. */
+	sleep_for_background_thread_interval();
+	expect_u64_eq(get_n_runs(1), arena_runs, "HPA work woke thread 1");
+
+	/*
+	 * PAC work, here a free, wakes only arena 1's thread.  The PAC serves
+	 * sizes above slab_max_alloc.  The extent size is a size class, so the
+	 * allocation leaves no trail, whose wake could run after the baselines
+	 * and pass the check.  With no decay delay, the freed pages don't keep
+	 * thread 1 busy.
+	 */
+	ssize_t decay_ms = 0;
+	ssize_t old_decay_ms;
+	size_t  sz = sizeof(old_decay_ms);
+	assert_d_eq(mallctl("arena.1.dirty_decay_ms", &old_decay_ms, &sz,
+	                &decay_ms, sizeof(decay_ms)),
+	    0, "Unexpected mallctl() failure");
+	p = mallocx(2 * opt_hpa_opts.slab_max_alloc - sz_large_pad, flags);
+	assert_ptr_not_null(p, "Allocation failed");
+	edata = emap_edata_lookup(tsdn_fetch(), &arena_emap_global, p);
+	assert_u_eq(edata_pai_get(edata), EXTENT_PAI_PAC, "Expected PAC");
+	sets_runs = wait_until_idle(0);
+	arena_runs = wait_until_idle(1);
+	dallocx(p, flags);
+	expect_true(
+	    wait_until_ran(1, arena_runs), "PAC work did not wake thread 1");
+	sleep_for_background_thread_interval();
+	expect_u64_eq(get_n_runs(0), sets_runs, "PAC work woke thread 0");
+	assert_d_eq(mallctl("arena.1.dirty_decay_ms", NULL, NULL, &old_decay_ms,
+	                sizeof(old_decay_ms)),
+	    0, "Unexpected mallctl() failure");
+}
+TEST_END
+
 int
 main(void) {
 	/*
@@ -264,5 +446,9 @@ main(void) {
 	     */
 	    test_hpa_background_thread_a0_initialized,
 	    test_hpa_background_thread_purges,
-	    test_hpa_background_thread_enable_disable);
+	    test_hpa_background_thread_enable_disable,
+	    test_hpa_large_alloc_wakes,
+	    test_pac_large_alloc_wakes,
+	    test_hpa_purge_wakes,
+	    test_hpa_sets_wake_follows_component);
 }

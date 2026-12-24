@@ -90,7 +90,7 @@ static void *
 do_alloc_free_purge(void *arg) {
 	test_data_t *test_data = (test_data_t *)arg;
 	for (int i = 0; i < 10 * 1000; i++) {
-		bool     deferred_work_generated = false;
+		pa_deferred_work_t deferred_work_generated = 0;
 		edata_t *edata = pa_alloc(TSDN_NULL, &test_data->shard, PAGE,
 		    /* usize */ PAGE, PAGE, /* slab */ false, /* zero */ false,
 		    /* guarded */ false, &deferred_work_generated);
@@ -128,9 +128,9 @@ TEST_BEGIN(test_failed_coalesce_releases_neighbor) {
 	size_t old_lg_extent_max_active_fit = opt_lg_extent_max_active_fit;
 	opt_lg_extent_max_active_fit = 0;
 
-	bool     deferred_work_generated = false;
-	size_t   unit = SC_LARGE_MINCLASS;
-	size_t   alloc_size = 4 * unit;
+	pa_deferred_work_t deferred_work_generated = 0;
+	size_t             unit = SC_LARGE_MINCLASS;
+	size_t             alloc_size = 4 * unit;
 	edata_t *edata = pa_alloc(TSDN_NULL, &test_data->shard, alloc_size,
 	    /* usize */ alloc_size, PAGE,
 	    /* slab */ false, /* zero */ false,

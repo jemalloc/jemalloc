@@ -31,30 +31,61 @@ tcache_enabled(void) {
 	return enabled;
 }
 
+static bool
+can_test_hpa(void) {
+	return opt_hpa && opt_san_guard_large == 0
+	    && !(opt_zero && SC_LARGE_MINCLASS >= opt_calloc_madvise_threshold);
+}
+
+static char *
+do_large_malloc(bool tcache, bool hpa) {
+	bool   old_hpa = opt_hpa;
+	size_t old_max_alloc = opt_hpa_opts.slab_max_alloc;
+	opt_hpa = hpa;
+	opt_hpa_opts.slab_max_alloc = HUGEPAGE;
+	unsigned arena;
+	size_t   sz = sizeof(arena);
+	int      err = mallctl("arenas.create", &arena, &sz, NULL, 0);
+	opt_hpa = old_hpa;
+	opt_hpa_opts.slab_max_alloc = old_max_alloc;
+	assert_d_eq(err, 0, "Failed to create an arena");
+
+	/* Arena creation can populate the tcache through reentrancy hooks. */
+	if (tcache) {
+		assert_d_eq(mallctl("thread.tcache.flush", NULL, NULL, NULL, 0),
+		    0, "Failed to flush tcache");
+	}
+	int   flags = MALLOCX_ARENA(arena) | (tcache ? 0 : MALLOCX_TCACHE_NONE);
+	char *ptr = mallocx(SC_LARGE_MINCLASS, flags);
+	assert_ptr_not_null(ptr, "Allocation failed");
+	edata_t *edata = emap_edata_lookup(
+	    tsdn_fetch(), &arena_emap_global, ptr);
+	assert_u_eq(edata_pai_get(edata), hpa ? EXTENT_PAI_HPA : EXTENT_PAI_PAC,
+	    "Unexpected page allocator");
+	return ptr;
+}
+
 TEST_BEGIN(test_large_double_free_tcache) {
 	test_skip_if(!config_opt_safety_checks);
-	/*
-	 * Skip debug builds, since too many assertions will be triggered with
-	 * double-free before hitting the one we are interested in.
-	 */
+	/* Debug assertions can fire before the safety check. */
 	test_skip_if(config_debug);
+	test_skip_if(!tcache_enabled());
 
-	test_double_free_pre();
-	char *ptr = malloc(SC_LARGE_MINCLASS);
-	bool  guarded = extent_is_guarded(tsdn_fetch(), ptr);
-	free(ptr);
-	if (!guarded) {
+	unsigned nbackends = can_test_hpa() ? 2 : 1;
+	for (unsigned hpa = 0; hpa < nbackends; hpa++) {
+		char *ptr = do_large_malloc(true, hpa != 0);
+		bool  guarded = extent_is_guarded(tsdn_fetch(), ptr);
+		test_double_free_pre();
 		free(ptr);
-	} else {
-		/*
-		 * Skip because guarded extents may unguard immediately on
-		 * deallocation, in which case the second free will crash before
-		 * reaching the intended safety check.
-		 */
-		fake_abort_called = true;
+		if (!guarded) {
+			free(ptr);
+		} else {
+			/* Guarded extents may unmap before the second free. */
+			fake_abort_called = true;
+		}
+		mallctl("thread.tcache.flush", NULL, NULL, NULL, 0);
+		test_double_free_post();
 	}
-	mallctl("thread.tcache.flush", NULL, NULL, NULL, 0);
-	test_double_free_post();
 }
 TEST_END
 
@@ -62,21 +93,20 @@ TEST_BEGIN(test_large_double_free_no_tcache) {
 	test_skip_if(!config_opt_safety_checks);
 	test_skip_if(config_debug);
 
-	test_double_free_pre();
-	char *ptr = mallocx(SC_LARGE_MINCLASS, MALLOCX_TCACHE_NONE);
-	bool  guarded = extent_is_guarded(tsdn_fetch(), ptr);
-	dallocx(ptr, MALLOCX_TCACHE_NONE);
-	if (!guarded) {
+	unsigned nbackends = can_test_hpa() ? 2 : 1;
+	for (unsigned hpa = 0; hpa < nbackends; hpa++) {
+		char *ptr = do_large_malloc(false, hpa != 0);
+		bool  guarded = extent_is_guarded(tsdn_fetch(), ptr);
+		test_double_free_pre();
 		dallocx(ptr, MALLOCX_TCACHE_NONE);
-	} else {
-		/*
-		 * Skip because guarded extents may unguard immediately on
-		 * deallocation, in which case the second free will crash before
-		 * reaching the intended safety check.
-		 */
-		fake_abort_called = true;
+		if (!guarded) {
+			dallocx(ptr, MALLOCX_TCACHE_NONE);
+		} else {
+			/* Guarded extents may unmap before the second free. */
+			fake_abort_called = true;
+		}
+		test_double_free_post();
 	}
-	test_double_free_post();
 }
 TEST_END
 
@@ -135,7 +165,12 @@ TEST_END
 
 int
 main(void) {
-	return test(test_large_double_free_no_tcache,
+	bool old_hpa = opt_hpa;
+	/* Initialize the HPA central before the per-arena option overrides. */
+	opt_hpa = hpa_supported();
+	int ret = test(test_large_double_free_no_tcache,
 	    test_large_double_free_tcache, test_small_double_free_tcache,
 	    test_small_double_free_arena);
+	opt_hpa = old_hpa;
+	return ret;
 }
