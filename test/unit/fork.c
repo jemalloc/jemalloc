@@ -656,10 +656,119 @@ TEST_BEGIN(test_fork_background_thread) {
 }
 TEST_END
 
+#ifndef _WIN32
+static atomic_b_t decay_in_progress = ATOMIC_INIT(false);
+
+static bool
+slow_extent_dalloc(extent_hooks_t *extent_hooks, void *addr, size_t size,
+    bool committed, unsigned arena_ind) {
+	atomic_store_b(&decay_in_progress, true, ATOMIC_RELEASE);
+	sleep_ns(100 * 1000 * 1000);
+	atomic_store_b(&decay_in_progress, false, ATOMIC_RELEASE);
+	return true;
+}
+
+static size_t
+read_arena_pdirty(unsigned arena_ind) {
+	char ctl[64];
+	malloc_snprintf(ctl, sizeof(ctl), "stats.arenas.%u.pdirty", arena_ind);
+	size_t pdirty = SIZE_MAX;
+	size_t sz = sizeof(pdirty);
+	if (!refresh_epoch() || mallctl(ctl, &pdirty, &sz, NULL, 0) != 0) {
+		return SIZE_MAX;
+	}
+	return pdirty;
+}
+
+static int
+purge_arena(unsigned arena_ind) {
+	char ctl[64];
+	malloc_snprintf(ctl, sizeof(ctl), "arena.%u.purge", arena_ind);
+	return mallctl(ctl, NULL, NULL, NULL, 0);
+}
+
+static void *
+purge_thd(void *arg) {
+	expect_d_eq(purge_arena(*(unsigned *)arg), 0,
+	    "Unexpected mallctl() failure");
+	return NULL;
+}
+#endif
+
+TEST_BEGIN(test_fork_during_decay) {
+#ifndef _WIN32
+	test_skip_if(!config_stats);
+
+	unsigned arena_ind;
+	create_arena(&arena_ind);
+	int flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
+
+	char ctl[64];
+	malloc_snprintf(ctl, sizeof(ctl), "arena.%u.dirty_decay_ms", arena_ind);
+	ssize_t decay_ms = -1;
+	expect_d_eq(mallctl(ctl, NULL, NULL, &decay_ms, sizeof(decay_ms)), 0,
+	    "Unexpected mallctl() failure");
+
+	malloc_snprintf(ctl, sizeof(ctl), "arena.%u.extent_hooks", arena_ind);
+	extent_hooks_t *old_hooks;
+	size_t sz = sizeof(old_hooks);
+	expect_d_eq(mallctl(ctl, &old_hooks, &sz, NULL, 0), 0,
+	    "Unexpected mallctl() failure");
+	static extent_hooks_t hooks;
+	hooks = *old_hooks;
+	hooks.dalloc = slow_extent_dalloc;
+	extent_hooks_t *new_hooks = &hooks;
+	expect_d_eq(mallctl(ctl, NULL, NULL, &new_hooks, sizeof(new_hooks)), 0,
+	    "Unexpected mallctl() failure");
+
+	void *p = mallocx(1U << 20, flags);
+	expect_ptr_not_null(p, "Unexpected mallocx() failure");
+	dallocx(p, flags);
+
+	thd_t thd;
+	thd_create(&thd, purge_thd, &arena_ind);
+	while (!atomic_load_b(&decay_in_progress, ATOMIC_ACQUIRE)) {
+		sleep_ns(1000);
+	}
+
+	pid_t pid = fork();
+	if (pid == -1) {
+		test_fail("Unexpected fork() failure");
+	} else if (pid == 0) {
+		if (atomic_load_b(&decay_in_progress, ATOMIC_ACQUIRE)) {
+			_exit(1);
+		}
+		p = mallocx(1U << 20, flags);
+		if (p == NULL) {
+			_exit(2);
+		}
+		dallocx(p, flags);
+		size_t pdirty = read_arena_pdirty(arena_ind);
+		if (pdirty == 0 || pdirty == SIZE_MAX) {
+			_exit(3);
+		}
+		if (purge_arena(arena_ind) != 0) {
+			_exit(4);
+		}
+		if (read_arena_pdirty(arena_ind) != 0) {
+			_exit(5);
+		}
+		_exit(0);
+	} else {
+		wait_for_child_exit(pid);
+	}
+	thd_join(thd, NULL);
+#else
+	test_skip("fork(2) is irrelevant to Windows");
+#endif
+}
+TEST_END
+
 int
 main(void) {
 	return test_no_reentrancy(test_fork, test_fork_child_usability,
 	    test_fork_multithreaded, test_fork_postfork_descriptor_relink,
 	    test_fork_postfork_descriptor_relink_multithreaded,
-	    test_fork_postfork_double_fork, test_fork_background_thread);
+	    test_fork_postfork_double_fork, test_fork_background_thread,
+	    test_fork_during_decay);
 }
