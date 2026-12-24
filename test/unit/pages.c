@@ -23,7 +23,24 @@ TEST_BEGIN(test_pages_huge) {
 }
 TEST_END
 
+TEST_BEGIN(test_pages_set_thp_state_unsupported) {
+	bool  commit = true;
+	void *pages = pages_map(NULL, PAGE, PAGE, &commit);
+	expect_ptr_not_null(pages, "Unexpected pages_map() error");
+
+	thp_mode_t        opt_thp_orig = opt_thp;
+	system_thp_mode_t system_thp_mode_orig = init_system_thp_mode;
+	opt_thp = thp_mode_not_supported;
+	init_system_thp_mode = system_thp_mode_not_supported;
+	pages_set_thp_state(pages, PAGE);
+	init_system_thp_mode = system_thp_mode_orig;
+	opt_thp = opt_thp_orig;
+
+	pages_unmap(pages, PAGE);
+}
+TEST_END
+
 int
 main(void) {
-	return test(test_pages_huge);
+	return test(test_pages_huge, test_pages_set_thp_state_unsupported);
 }
