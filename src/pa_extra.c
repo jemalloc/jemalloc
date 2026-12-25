@@ -1,6 +1,7 @@
 #include "jemalloc/internal/jemalloc_preamble.h"
 
 #include "jemalloc/internal/pa.h"
+#include "jemalloc/internal/spin.h"
 
 /*
  * This file is logically part of the PA module.  While pa.c contains the core
@@ -9,10 +10,21 @@
  * refreshes.
  */
 
+static void
+decay_prefork(tsdn_t *tsdn, decay_t *decay) {
+	malloc_mutex_prefork(tsdn, &decay->mtx);
+	spin_t spinner = SPIN_INITIALIZER;
+	while (decay->purging) {
+		malloc_mutex_unlock(tsdn, &decay->mtx);
+		spin_adaptive(&spinner);
+		malloc_mutex_lock(tsdn, &decay->mtx);
+	}
+}
+
 void
 pa_shard_prefork0(tsdn_t *tsdn, pa_shard_t *shard) {
-	malloc_mutex_prefork(tsdn, &shard->pac.decay_dirty.mtx);
-	malloc_mutex_prefork(tsdn, &shard->pac.decay_muzzy.mtx);
+	decay_prefork(tsdn, &shard->pac.decay_dirty);
+	decay_prefork(tsdn, &shard->pac.decay_muzzy);
 }
 
 void
