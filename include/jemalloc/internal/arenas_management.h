@@ -44,5 +44,7 @@ bool     arenas_management_boot(void);
 void     arenas_management_prefork(tsdn_t *tsdn);
 void     arenas_management_postfork_parent(tsdn_t *tsdn);
 void     arenas_management_postfork_child(tsdn_t *tsdn);
+void     fork_child_arena_switch(tsd_t *tsd);
+void     fork_child_arena_forget(unsigned ind);
 
 #endif /* JEMALLOC_INTERNAL_ARENAS_MANAGEMENT_H */

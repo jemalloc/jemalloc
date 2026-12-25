@@ -4,6 +4,7 @@
 #include "jemalloc/internal/arenas_management.h"
 #include "jemalloc/internal/background_thread.h"
 #include "jemalloc/internal/background_thread_inlines.h"
+#include "jemalloc/internal/ctl.h"
 #include "jemalloc/internal/jemalloc_init.h"
 #include "jemalloc/internal/jemalloc_internal_inlines_a.h"
 #include "jemalloc/internal/arena_inlines.h"
@@ -20,6 +21,7 @@ unsigned   narenas_auto;
 unsigned   manual_arena_base;
 
 static atomic_u_t narenas_total;
+static atomic_u_t fork_child_arena_ind;
 
 static malloc_mutex_t arenas_lock;
 
@@ -252,6 +254,7 @@ arena_choose_hard(tsd_t *tsd, bool internal) {
 			choose[j] = 0;
 			is_new_arena[j] = false;
 		}
+		choose[0] = atomic_load_u(&fork_child_arena_ind, ATOMIC_ACQUIRE);
 
 		first_null = narenas_auto;
 		malloc_mutex_lock(tsd_tsdn(tsd), &arenas_lock);
@@ -263,6 +266,11 @@ arena_choose_hard(tsd_t *tsd, bool internal) {
 				 * number of threads assigned to it.
 				 */
 				for (j = 0; j < 2; j++) {
+					if (j == 0
+					    && arena_get(tsd_tsdn(tsd), i,
+					        false)->inherited) {
+						continue;
+					}
 					if (arena_nthreads_get(
 					        arena_get(
 					            tsd_tsdn(tsd), i, false),
@@ -331,8 +339,10 @@ arena_choose_hard(tsd_t *tsd, bool internal) {
 		}
 
 	} else {
-		ret = arena_get(tsd_tsdn(tsd), 0, false);
-		arena_bind(tsd, 0, false);
+		unsigned ind = atomic_load_u(
+		    &fork_child_arena_ind, ATOMIC_ACQUIRE);
+		ret = arena_get(tsd_tsdn(tsd), internal ? 0 : ind, false);
+		arena_bind(tsd, ind, false);
 		arena_bind(tsd, 0, true);
 	}
 
@@ -357,4 +367,45 @@ arena_cleanup(tsd_t *tsd) {
 	if (arena != NULL) {
 		arena_unbind(tsd, arena_ind_get(arena), false);
 	}
+}
+
+void
+fork_child_arena_switch(tsd_t *tsd) {
+	if (!opt_experimental_fork_child_arena
+	    || tsd_reentrancy_level_get(tsd) > 0
+	    || (have_percpu_arena && PERCPU_ARENA_ENABLED(opt_percpu_arena))) {
+		return;
+	}
+
+	tsdn_t  *tsdn = tsd_tsdn(tsd);
+	unsigned old_ind = atomic_load_u(&fork_child_arena_ind, ATOMIC_RELAXED);
+	unsigned narenas = narenas_total_get();
+	unsigned new_ind = ctl_arena_create_default(tsd);
+	if (new_ind == UINT_MAX) {
+		return;
+	}
+	for (unsigned i = 0; i < narenas; i++) {
+		arena_t *arena = arena_get(tsdn, i, false);
+		if (arena != NULL && i != new_ind) {
+			arena->inherited = true;
+		}
+	}
+	atomic_store_u(&fork_child_arena_ind, new_ind, ATOMIC_RELEASE);
+
+	arena_t *oldarena = tsd_arena_get(tsd);
+	if (oldarena == NULL
+	    || (!arena_is_auto(oldarena)
+	        && arena_ind_get(oldarena) != old_ind)) {
+		return;
+	}
+	if (tcache_available(tsd)) {
+		tcache_flush(tsd);
+	}
+	thread_migrate_arena(tsd, oldarena, arena_get(tsdn, new_ind, false));
+}
+
+void
+fork_child_arena_forget(unsigned ind) {
+	atomic_compare_exchange_strong_u(&fork_child_arena_ind, &ind, 0,
+	    ATOMIC_ACQ_REL, ATOMIC_RELAXED);
 }
