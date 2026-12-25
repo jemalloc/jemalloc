@@ -699,6 +699,7 @@ arena_destroy(tsd_t *tsd, arena_t *arena) {
 	 * knowledge that the arena is no longer valid.
 	 */
 	arena_set(base_ind_get(arena->base), NULL);
+	fork_child_arena_forget(base_ind_get(arena->base));
 
 	/*
 	 * Destroy the base allocator, which manages all metadata ever mapped by
@@ -1591,6 +1592,7 @@ arena_new(tsdn_t *tsdn, unsigned ind, const arena_config_t *config) {
 	/* Set arena before creating background threads. */
 	arena_set(ind, arena);
 	arena->ind = ind;
+	arena->inherited = false;
 
 	/* Init the name. */
 	malloc_snprintf(arena->name, sizeof(arena->name), "%s_%u",
