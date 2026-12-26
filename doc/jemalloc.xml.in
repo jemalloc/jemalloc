@@ -2889,12 +2889,9 @@ struct extent_hooks_s {
           <literal>r-</literal>
           [<option>--enable-stats</option>]
         </term>
-        <listitem><para>Total number of bytes in active extents mapped by the
-        allocator.  This is larger than <link
-        linkend="stats.active"><mallctl>stats.active</mallctl></link>.  This
-        does not include inactive extents, even those that contain unused dirty
-        pages, which means that there is no strict ordering between this and
-        <link
+        <listitem><para>Total number of bytes in virtual memory mappings for
+        allocator metadata, active allocations, and unused dirty, muzzy, and
+        pinned pages, including those of the HPA.  This is larger than <link
         linkend="stats.resident"><mallctl>stats.resident</mallctl></link>.</para></listitem>
       </varlistentry>
 
@@ -2906,15 +2903,16 @@ struct extent_hooks_s {
           [<option>--enable-stats</option>]
         </term>
         <listitem><para>Total number of bytes in virtual memory mappings that
-        were retained rather than being returned to the operating system via
-        e.g. <citerefentry><refentrytitle>munmap</refentrytitle>
-        <manvolnum>2</manvolnum></citerefentry> or similar.  Retained virtual
-        memory is typically untouched, decommitted, or purged, so it has no
-        strongly associated physical memory (see <link
-        linkend="arena.i.extent_hooks">extent hooks</link> for details).
-        Retained memory is excluded from mapped memory statistics, e.g. <link
-        linkend="stats.mapped"><mallctl>stats.mapped</mallctl></link>.
-        </para></listitem>
+        the allocator has reserved but are not included in <link
+        linkend="stats.mapped"><mallctl>stats.mapped</mallctl></link>, so that
+        the two together cover all virtual memory the allocator has reserved.
+        This memory was retained rather than returned to the operating system
+        via e.g. <citerefentry><refentrytitle>munmap</refentrytitle>
+        <manvolnum>2</manvolnum></citerefentry> or similar; it is typically
+        untouched, decommitted, or purged, so it has no strongly associated
+        physical memory (see <link
+        linkend="arena.i.extent_hooks">extent hooks</link> for
+        details).</para></listitem>
       </varlistentry>
 
       <varlistentry id="stats.pinned">
@@ -3198,7 +3196,11 @@ struct extent_hooks_s {
           <literal>r-</literal>
           [<option>--enable-stats</option>]
         </term>
-        <listitem><para>Number of mapped bytes.</para></listitem>
+        <listitem><para>Number of mapped bytes.  See <link
+        linkend="stats.mapped"><mallctl>stats.mapped</mallctl></link> for
+        details.  Memory of the global HPA shard sets belongs to no arena and
+        is counted only in the merged statistics corresponding to
+        <constant>MALLCTL_ARENAS_ALL</constant>.</para></listitem>
       </varlistentry>
 
       <varlistentry id="stats.arenas.i.retained">
@@ -3210,7 +3212,10 @@ struct extent_hooks_s {
         </term>
         <listitem><para>Number of retained bytes.  See <link
         linkend="stats.retained"><mallctl>stats.retained</mallctl></link> for
-        details.</para></listitem>
+        details.  Memory of the global HPA shard sets, and address space the
+        HPA has reserved but not yet given to any shard, belong to no arena and
+        are counted only in the merged statistics corresponding to
+        <constant>MALLCTL_ARENAS_ALL</constant>.</para></listitem>
       </varlistentry>
 
       <varlistentry id="stats.arenas.i.pinned">
