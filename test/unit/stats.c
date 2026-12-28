@@ -567,9 +567,12 @@ TEST_END
 
 int
 main(void) {
-	return test_no_reentrancy(test_stats_summary, test_stats_large,
-	    test_stats_arenas_summary, test_stats_arenas_small,
-	    test_stats_arenas_large, test_stats_arenas_bins,
-	    test_stats_arenas_lextents, test_stats_tcache_bytes_small,
-	    test_stats_tcache_bytes_large, test_approximate_stats_active);
+	/* Keep tcache GC from evicting objects between stats snapshots. */
+	return test_no_reentrancy_with_malloc_conf(
+	    "tcache_gc_incr_bytes:939524096", NULL, test_stats_summary,
+	    test_stats_large, test_stats_arenas_summary,
+	    test_stats_arenas_small, test_stats_arenas_large,
+	    test_stats_arenas_bins, test_stats_arenas_lextents,
+	    test_stats_tcache_bytes_small, test_stats_tcache_bytes_large,
+	    test_approximate_stats_active);
 }
