@@ -66,6 +66,12 @@ struct arena_stats_s {
 
 	atomic_zu_t internal;
 
+	/*
+	 * Bytes in live small allocations that were promoted for profiling.
+	 * They have their own extents, so the bins' curregs exclude them.
+	 */
+	atomic_zu_t allocated_promoted;
+
 	size_t   allocated_large; /* Derived. */
 	uint64_t nmalloc_large;   /* Derived. */
 	uint64_t ndalloc_large;   /* Derived. */

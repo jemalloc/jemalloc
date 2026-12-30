@@ -130,6 +130,73 @@ TEST_BEGIN(test_profile_small_reallocations_sample_change) {
 }
 TEST_END
 
+static size_t
+arena_allocated_get(unsigned arena_ind, const char *kind) {
+	uint64_t epoch = 1;
+	expect_d_eq(mallctl("epoch", NULL, NULL, (void *)&epoch, sizeof(epoch)),
+	    0, "Unexpected mallctl failure");
+
+	char name[64];
+	malloc_snprintf(name, sizeof(name), "stats.arenas.%u.%s.allocated",
+	    arena_ind, kind);
+	size_t allocated;
+	size_t sz = sizeof(allocated);
+	expect_d_eq(mallctl(name, (void *)&allocated, &sz, NULL, 0), 0,
+	    "Unexpected mallctl failure");
+	return allocated;
+}
+
+TEST_BEGIN(test_profile_small_allocations_stats) {
+	test_skip_if(!config_prof);
+	test_skip_if(!config_stats);
+
+	unsigned arena_ind;
+	size_t   sz = sizeof(arena_ind);
+	expect_d_eq(mallctl("arenas.create", (void *)&arena_ind, &sz, NULL, 0),
+	    0, "Unexpected mallctl failure");
+	int   flags = MALLOCX_ARENA(arena_ind) | MALLOCX_TCACHE_NONE;
+	void *ptrs[SC_NBINS_MAX];
+
+	size_t small = 0;
+	size_t large = 0;
+	for (szind_t index = 0; index < SC_NBINS; index++) {
+		size_t size = sz_index2size(index);
+		ptrs[index] = mallocx(size, flags);
+		assert_small_allocation_sampled(ptrs[index], size);
+		/* The largest classes round up to a large one. */
+		if (PAGE_CEILING(size) < SC_LARGE_MINCLASS) {
+			small += size;
+		} else {
+			large += SC_LARGE_MINCLASS;
+		}
+		expect_zu_eq(arena_allocated_get(arena_ind, "small"), small,
+		    "Wrong small bytes after allocating size %zu", size);
+		expect_zu_eq(arena_allocated_get(arena_ind, "large"), large,
+		    "Wrong large bytes after allocating size %zu", size);
+	}
+
+	/* Free one, move one, and leave the others for the reset. */
+	dallocx(ptrs[0], flags);
+	small -= sz_index2size(0);
+	expect_zu_eq(arena_allocated_get(arena_ind, "small"), small,
+	    "Wrong small bytes after a free");
+	ptrs[1] = rallocx(ptrs[1], sz_index2size(2), flags);
+	assert_small_allocation_sampled(ptrs[1], sz_index2size(2));
+	small += sz_index2size(2) - sz_index2size(1);
+	expect_zu_eq(arena_allocated_get(arena_ind, "small"), small,
+	    "Wrong small bytes after a reallocation");
+
+	char name[32];
+	malloc_snprintf(name, sizeof(name), "arena.%u.reset", arena_ind);
+	expect_d_eq(mallctl(name, NULL, NULL, NULL, 0), 0,
+	    "Unexpected mallctl failure");
+	expect_zu_eq(arena_allocated_get(arena_ind, "small"), 0,
+	    "Resetting the arena should leave no small bytes");
+	expect_zu_eq(arena_allocated_get(arena_ind, "large"), 0,
+	    "Resetting the arena should leave no large bytes");
+}
+TEST_END
+
 int
 main(void) {
 	return test(test_profile_small_allocations,
@@ -137,5 +204,6 @@ main(void) {
 	    test_profile_small_reallocations_growing,
 	    test_profile_small_reallocations_shrinking,
 	    test_profile_small_reallocations_same_size_class,
-	    test_profile_small_reallocations_sample_change);
+	    test_profile_small_reallocations_sample_change,
+	    test_profile_small_allocations_stats);
 }
