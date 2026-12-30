@@ -1346,6 +1346,9 @@ ctl_arena_stats_amerge(tsdn_t *tsdn, ctl_arena_t *ctl_arena, arena_t *arena) {
 		    ctl_arena->astats->lstats, ctl_arena->astats->estats,
 		    &ctl_arena->astats->hpastats);
 
+		ctl_arena->astats->allocated_small += atomic_load_zu(
+		    &ctl_arena->astats->astats.allocated_promoted,
+		    ATOMIC_RELAXED);
 		for (i = 0; i < SC_NBINS; i++) {
 			bin_stats_t *bstats =
 			    &ctl_arena->astats->bstats[i].stats_data;

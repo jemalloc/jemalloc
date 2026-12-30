@@ -115,6 +115,8 @@ arena_stats_merge(tsdn_t *tsdn, arena_t *arena, unsigned *nthreads,
 	astats->metadata_edata += base_edata_allocated;
 	astats->metadata_rtree += base_rtree_allocated;
 	atomic_load_add_store_zu(&astats->internal, arena_internal_get(arena));
+	atomic_load_add_store_zu(&astats->allocated_promoted,
+	    atomic_load_zu(&arena->stats.allocated_promoted, ATOMIC_RELAXED));
 	astats->metadata_thp += metadata_thp;
 
 	for (szind_t i = 0; i < SC_NSIZES - SC_NBINS; i++) {
@@ -491,6 +493,13 @@ arena_prof_promote(tsdn_t *tsdn, void *ptr, size_t usize, size_t bumped_usize) {
 	edata_szind_set(edata, szind);
 	emap_remap(tsdn, &arena_emap_global, edata, szind, /* slab */ false);
 
+	/* A bumped_usize that is large is already in the large stats. */
+	if (config_stats && bumped_usize < SC_LARGE_MINCLASS) {
+		atomic_fetch_add_zu(
+		    &arena_get_from_edata(edata)->stats.allocated_promoted,
+		    usize, ATOMIC_RELAXED);
+	}
+
 	assert(isalloc(tsdn, ptr) == usize);
 }
 
@@ -509,6 +518,12 @@ arena_prof_demote(tsdn_t *tsdn, edata_t *edata, const void *ptr) {
 
 	edata_szind_set(edata, szind);
 	emap_remap(tsdn, &arena_emap_global, edata, szind, /* slab */ false);
+
+	if (config_stats && bumped_usize < SC_LARGE_MINCLASS) {
+		atomic_fetch_sub_zu(
+		    &arena_get_from_edata(edata)->stats.allocated_promoted,
+		    usize, ATOMIC_RELAXED);
+	}
 
 	assert(isalloc(tsdn, ptr) == bumped_usize);
 
