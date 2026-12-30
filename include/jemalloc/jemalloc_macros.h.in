@@ -33,7 +33,7 @@
 #define MALLOCX_ARENA(a)	((((int)(a))+1) << 20)
 
 /*
- * Use as arena index in "arena.<i>.{purge,decay,dss}" and
+ * Use as arena index in "arena.<i>.{initialized,purge,decay,dss}" and
  * "stats.arenas.<i>.*" mallctl interfaces to select all arenas.  This
  * definition is intentionally specified in raw decimal format to support
  * cpp-based string concatenation, e.g.
@@ -46,8 +46,8 @@
  */
 #define MALLCTL_ARENAS_ALL	4096
 /*
- * Use as arena index in "stats.arenas.<i>.*" mallctl interfaces to select
- * destroyed arenas.
+ * Use as arena index in "arena.<i>.initialized" and "stats.arenas.<i>.*"
+ * mallctl interfaces to select destroyed arenas.
  */
 #define MALLCTL_ARENAS_DESTROYED	4097
 

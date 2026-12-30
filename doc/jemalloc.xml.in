@@ -744,10 +744,12 @@ for (i = 0; i < nbins; i++) {
     and <mallctl>arena.&lt;i&gt;.{initialized,purge,decay,dss}</mallctl>,
     <literal>&lt;i&gt;</literal> equal to
     <constant>MALLCTL_ARENAS_ALL</constant> can be used to operate on all arenas
-    or access the summation of statistics from all arenas; similarly
-    <literal>&lt;i&gt;</literal> equal to
-    <constant>MALLCTL_ARENAS_DESTROYED</constant> can be used to access the
-    summation of statistics from all destroyed arenas.  These constants can be
+    or access the summation of statistics from all arenas.
+    <constant>MALLCTL_ARENAS_DESTROYED</constant> can be used with
+    <mallctl>stats.arenas.&lt;i&gt;.*</mallctl> to access the summation of
+    statistics from all destroyed arenas.  Under
+    <mallctl>arena.&lt;i&gt;.*</mallctl>, it is valid only for
+    <mallctl>arena.&lt;i&gt;.initialized</mallctl>.  These constants can be
     utilized either via <function>mallctlnametomib()</function> followed by
     <function>mallctlbymib()</function>, or via code such as the following:
     <programlisting language="C"><![CDATA[
@@ -2091,11 +2093,14 @@ malloc_conf = "xmalloc:true";]]></programlisting>
           (<type>bool</type>)
           <literal>r-</literal>
         </term>
-        <listitem><para>Get whether the specified arena's statistics are
-        initialized (i.e. the arena was initialized prior to the current epoch).
-        This interface can also be nominally used to query whether the merged
-        statistics corresponding to <constant>MALLCTL_ARENAS_ALL</constant> are
-        initialized (always true).</para></listitem>
+        <listitem><para>Get whether the statistics selected by
+        <literal>&lt;i&gt;</literal> are available, i.e. whether
+        <mallctl>stats.arenas.&lt;i&gt;.*</mallctl> can be read.  For an arena
+        index, this is true if the arena was initialized prior to the current
+        epoch and has not been destroyed since.  For
+        <constant>MALLCTL_ARENAS_ALL</constant>, it is always true;
+        for <constant>MALLCTL_ARENAS_DESTROYED</constant>, it becomes true once
+        any arena has been destroyed.</para></listitem>
       </varlistentry>
 
       <varlistentry id="arena.i.decay">

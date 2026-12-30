@@ -902,6 +902,106 @@ TEST_BEGIN(test_arena_i_initialized) {
 	    0, "Unexpected mallctl() failure");
 	expect_true(initialized,
 	    "Merged arena statistics should always be initialized");
+
+	mib[1] = narenas;
+	initialized = false;
+	sz = sizeof(initialized);
+	expect_d_eq(mallctlbymib(mib, miblen, &initialized, &sz, NULL, 0), 0,
+	    "Unexpected mallctlbymib() failure for the legacy index");
+	expect_true(initialized, "Expected merged arena statistics");
+}
+TEST_END
+
+static void
+expect_arena_ctl_missing(unsigned ind, const char *leaf) {
+	char    name[64];
+	size_t  mib[3], miblen = 3;
+	ssize_t value = -2;
+	size_t  sz = sizeof(value);
+
+	malloc_snprintf(name, sizeof(name), "arena.%u.%s", ind, leaf);
+	assert_d_eq(mallctlnametomib(name, mib, &miblen), ENOENT,
+	    "Unexpectedly resolved %s", name);
+	expect_d_eq(mallctl(name, &value, &sz, NULL, 0), ENOENT,
+	    "Unexpected mallctl result for %s", name);
+	assert_zd_eq(value, -2, "Reading %s changed the output", name);
+	assert_zu_eq(sz, sizeof(value), "Reading %s changed the size", name);
+
+	/* A caller can substitute the arena index after resolving the MIB. */
+	malloc_snprintf(name, sizeof(name), "arena.0.%s", leaf);
+	miblen = 3;
+	assert_d_eq(mallctlnametomib(name, mib, &miblen), 0,
+	    "Failed to resolve %s", name);
+	mib[1] = ind;
+	expect_d_eq(mallctlbymib(mib, miblen, &value, &sz, NULL, 0), ENOENT,
+	    "Unexpected mallctlbymib result for arena.%u.%s", ind, leaf);
+	expect_zd_eq(
+	    value, -2, "Reading arena.%u.%s changed the output", ind, leaf);
+	expect_zu_eq(sz, sizeof(value), "Reading arena.%u.%s changed the size",
+	    ind, leaf);
+
+	/* The partial-MIB interfaces resolve the leaf below the index too. */
+	tsd_t *tsd = tsd_fetch();
+	miblen = 2;
+	assert_d_eq(mallctlnametomib("arena.0", mib, &miblen), 0,
+	    "Failed to resolve arena.0");
+	mib[1] = ind;
+	miblen = 3;
+	expect_d_eq(ctl_mibnametomib(tsd, mib, 2, leaf, &miblen), ENOENT,
+	    "Unexpected ctl_mibnametomib result for arena.%u.%s", ind, leaf);
+	miblen = 3;
+	expect_d_eq(
+	    ctl_bymibname(tsd, mib, 2, leaf, &miblen, &value, &sz, NULL, 0),
+	    ENOENT, "Unexpected ctl_bymibname result for arena.%u.%s", ind,
+	    leaf);
+	expect_zd_eq(
+	    value, -2, "Reading arena.%u.%s changed the output", ind, leaf);
+	expect_zu_eq(sz, sizeof(value), "Reading arena.%u.%s changed the size",
+	    ind, leaf);
+}
+
+TEST_BEGIN(test_arena_i_aggregate) {
+	const char *per_arena[] = {"dirty_decay_ms", "muzzy_decay_ms", "reset",
+	    "destroy", "oversize_threshold", "extent_hooks",
+	    "retain_grow_limit", "name"};
+	unsigned    narenas;
+	size_t      narenas_sz = sizeof(narenas);
+	assert_d_eq(mallctl("arenas.narenas", &narenas, &narenas_sz, NULL, 0),
+	    0, "Unexpected mallctl() failure");
+	for (unsigned i = 0; i < sizeof(per_arena) / sizeof(per_arena[0]);
+	    i++) {
+		expect_arena_ctl_missing(MALLCTL_ARENAS_ALL, per_arena[i]);
+		expect_arena_ctl_missing(narenas, per_arena[i]);
+		expect_arena_ctl_missing(
+		    MALLCTL_ARENAS_DESTROYED, per_arena[i]);
+	}
+	expect_arena_ctl_missing(MALLCTL_ARENAS_DESTROYED, "decay");
+	expect_arena_ctl_missing(MALLCTL_ARENAS_DESTROYED, "purge");
+	expect_arena_ctl_missing(MALLCTL_ARENAS_DESTROYED, "dss");
+
+	bool   initialized;
+	size_t sz = sizeof(initialized);
+	expect_d_eq(
+	    mallctl("arena." STRINGIFY(MALLCTL_ARENAS_DESTROYED) ".initialized",
+	        &initialized, &sz, NULL, 0),
+	    0, "arena.<DESTROYED>.initialized should be readable");
+
+	size_t mib[3], miblen = 2;
+	tsd_t *tsd = tsd_fetch();
+	assert_d_eq(mallctlnametomib("arena.0", mib, &miblen), 0,
+	    "Failed to resolve arena.0");
+	mib[1] = MALLCTL_ARENAS_ALL;
+	miblen = 3;
+	expect_d_eq(
+	    ctl_bymibname(tsd, mib, 2, "purge", &miblen, NULL, NULL, NULL, 0),
+	    0, "Unexpected ctl_bymibname failure for arena.<ALL>.purge");
+	mib[1] = MALLCTL_ARENAS_DESTROYED;
+	miblen = 3;
+	sz = sizeof(initialized);
+	expect_d_eq(ctl_bymibname(tsd, mib, 2, "initialized", &miblen,
+	                &initialized, &sz, NULL, 0),
+	    0,
+	    "Unexpected ctl_bymibname failure for arena.<DESTROYED>.initialized");
 }
 TEST_END
 
@@ -1552,6 +1652,14 @@ TEST_BEGIN(test_arena_i_dss) {
 	    "Unexpected mallctl() failure");
 	expect_str_ne(
 	    dss_prec_old, "primary", "Unexpected value for dss precedence");
+
+	mib[1] = MALLCTL_ARENAS_ALL;
+	dss_prec_current = "";
+	expect_d_eq(mallctlbymib(mib, miblen, &dss_prec_current, &sz, NULL, 0),
+	    0, "Unexpected mallctlbymib() failure");
+	expect_str_eq(dss_prec_current, dss_prec_old,
+	    "MALLCTL_ARENAS_ALL and the legacy index should report the same dss "
+	    "precedence");
 }
 TEST_END
 
@@ -2500,7 +2608,7 @@ main(void) {
 	    test_mallctl_config, test_mallctl_opt, test_manpage_example,
 	    test_tcache_none, test_tcache, test_thread_arena,
 	    test_thread_arena_bad_oldlen_no_migrate, test_arena_i_initialized,
-	    test_arena_i_initialized_errors,
+	    test_arena_i_aggregate, test_arena_i_initialized_errors,
 	    test_thread_tcache_enabled_errors,
 	    test_thread_peak_read_errors,
 	    test_arenas_narenas_errors, test_approximate_stats_active_errors,

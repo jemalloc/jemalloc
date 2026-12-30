@@ -665,6 +665,16 @@ static const ctl_named_node_t arena_i_node[] = {
     {NAME("name"), CTL(arena_i_name)}};
 static const ctl_named_node_t super_arena_i_node[] = {
     {NAME(""), CHILD(named, arena_i)}};
+/*
+ * Share the leaf table so changing only the arena index preserves the MIB.
+ * ctl_named_child_allowed() tells these nodes and super_arena_i_node apart by
+ * address and lists the leaves each allows; keep all three names distinct so
+ * identical-constant merging cannot fold them.
+ */
+static const ctl_named_node_t super_arena_all_node[] = {
+    {NAME("all"), CHILD(named, arena_i)}};
+static const ctl_named_node_t super_arena_destroyed_node[] = {
+    {NAME("destroyed"), CHILD(named, arena_i)}};
 
 static const ctl_indexed_node_t arena_node[] = {{INDEX(arena_i)}};
 
@@ -1917,6 +1927,21 @@ label_return:
 	return ret;
 }
 
+static bool
+ctl_named_child_allowed(
+    const ctl_named_node_t *parent, const ctl_named_node_t *child) {
+	if (parent == super_arena_all_node) {
+		return child->ctl == arena_i_initialized_ctl
+		    || child->ctl == arena_i_decay_ctl
+		    || child->ctl == arena_i_purge_ctl
+		    || child->ctl == arena_i_dss_ctl;
+	}
+	if (parent == super_arena_destroyed_node) {
+		return child->ctl == arena_i_initialized_ctl;
+	}
+	return true;
+}
+
 /*
  * Looks up name below starting_node, which the first miblen components of mib
  * lead to, and appends the components of name to mib.  *miblenp is the room in
@@ -1957,7 +1982,8 @@ ctl_lookup(tsdn_t *tsdn, const ctl_named_node_t *starting_node,
 					break;
 				}
 			}
-			if (node == pnode) {
+			if (node == pnode
+			    || !ctl_named_child_allowed(pnode, node)) {
 				ret = ENOENT;
 				goto label_return;
 			}
@@ -2074,7 +2100,13 @@ ctl_lookupbymib(tsdn_t *tsdn, const ctl_named_node_t **ending_nodep,
 				ret = ENOENT;
 				goto label_return;
 			}
-			node = ctl_named_children(node, mib[i]);
+			const ctl_named_node_t *child = ctl_named_children(
+			    node, mib[i]);
+			if (!ctl_named_child_allowed(node, child)) {
+				ret = ENOENT;
+				goto label_return;
+			}
+			node = child;
 		} else {
 			const ctl_indexed_node_t *inode;
 
@@ -3546,25 +3578,17 @@ label_return:
 
 static const ctl_named_node_t *
 arena_i_index(tsdn_t *tsdn, const size_t *mib, size_t miblen, size_t i) {
-	const ctl_named_node_t *ret;
-
 	malloc_mutex_lock(tsdn, &ctl_mtx);
-	switch (i) {
-	case MALLCTL_ARENAS_ALL:
-	case MALLCTL_ARENAS_DESTROYED:
-		break;
-	default:
-		if (i > ctl_narenas_get(tsdn)) {
-			ret = NULL;
-			goto label_return;
-		}
-		break;
-	}
-
-	ret = super_arena_i_node;
-label_return:
+	unsigned narenas = ctl_narenas_get(tsdn);
 	malloc_mutex_unlock(tsdn, &ctl_mtx);
-	return ret;
+
+	if (ctl_arena_ind_is_all(i, narenas)) {
+		return super_arena_all_node;
+	}
+	if (i == MALLCTL_ARENAS_DESTROYED) {
+		return super_arena_destroyed_node;
+	}
+	return i < narenas ? super_arena_i_node : NULL;
 }
 
 /******************************************************************************/
