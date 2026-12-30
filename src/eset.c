@@ -224,6 +224,10 @@ eset_enumerate_search(eset_t *eset, size_t size, pszind_t bin_ind,
 			        < 0) {
 				ret = edata;
 				*ret_summ = temp_summ;
+				if (edata_cmp_summary_comp(temp_summ,
+				        eset->bins[bin_ind].heap_min) == 0) {
+					return ret;
+				}
 			}
 		}
 	}
