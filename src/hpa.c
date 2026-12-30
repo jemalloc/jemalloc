@@ -370,7 +370,7 @@ hpa_update_purge_hugify_eligibility(
 	}
 	if ((hpa_is_hugify_lazy(shard) || opt_experimental_hpa_enforce_hugify)
 	    && hpa_good_hugification_candidate(shard, ps)
-	    && !hpdata_huge_get(ps)) {
+	    && !hpdata_huge_get(ps) && !hpdata_hugify_allowed_get(ps)) {
 		nstime_t now;
 		shard->central->hooks.curtime(&now, /* first_reading */ true);
 		hpdata_allow_hugify(ps, now);
