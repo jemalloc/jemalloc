@@ -389,6 +389,7 @@ ifeq (@enable_cxx@, 1)
 CPP_SRCS := $(srcroot)src/jemalloc_cpp.cpp
 TESTS_INTEGRATION_CPP := $(srcroot)test/integration/cpp/basic.cpp
 ifeq (@enable_cxx_exceptions@, 1)
+TESTS_INTEGRATION_CPP += $(srcroot)test/integration/cpp/arena_allocator.cpp
 ifeq (@enable_cxx_infallible_new@, 1)
 TESTS_INTEGRATION_CPP += $(srcroot)test/integration/cpp/infallible_new.cpp
 else

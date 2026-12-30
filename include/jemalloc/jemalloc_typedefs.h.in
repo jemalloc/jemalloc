@@ -113,3 +113,58 @@ struct extent_hooks_s {
 #ifdef __cplusplus
 }
 #endif
+
+#if defined(__cplusplus) && defined(JEMALLOC_ENABLE_ARENA_ALLOCATOR)
+extern "C++" {
+#	include <new>
+
+namespace jemalloc {
+/* The caller must keep the arena alive until all allocations are freed. */
+template <typename T> class arena_allocator {
+	template <typename U> friend class arena_allocator;
+	unsigned arena_;
+
+      public:
+	using value_type = T;
+
+	explicit arena_allocator(unsigned arena) noexcept : arena_(arena) {}
+
+	template <typename U>
+	arena_allocator(const arena_allocator<U> &other) noexcept
+	    : arena_(other.arena_) {}
+
+	T *
+	allocate(size_t n) {
+		if (n > SIZE_MAX / sizeof(T)) {
+			throw std::bad_array_new_length();
+		}
+		/* A cached allocation could belong to a different arena. */
+		int flags = MALLOCX_ARENA(arena_) | MALLOCX_TCACHE_NONE
+		    | MALLOCX_ALIGN(alignof(T));
+		void *ptr = je_mallocx(n == 0 ? 1 : n * sizeof(T), flags);
+		if (ptr == nullptr) {
+			throw std::bad_alloc();
+		}
+		return static_cast<T *>(ptr);
+	}
+
+	void
+	deallocate(T *ptr, size_t) noexcept {
+		je_dallocx(ptr, MALLOCX_TCACHE_NONE);
+	}
+
+	template <typename U>
+	bool
+	operator==(const arena_allocator<U> &other) const noexcept {
+		return arena_ == other.arena_;
+	}
+
+	template <typename U>
+	bool
+	operator!=(const arena_allocator<U> &other) const noexcept {
+		return !(*this == other);
+	}
+};
+} // namespace jemalloc
+}
+#endif

@@ -326,7 +326,19 @@
             <parameter>a</parameter>.  This macro has no effect for regions that
             were allocated via an arena other than the one specified.  This
             macro does not validate that <parameter>a</parameter> specifies an
-            arena index in the valid range.</para></listitem>
+            arena index in the valid range.</para>
+
+            <para>In C++11 or later with exceptions enabled, define
+            <constant>JEMALLOC_ENABLE_ARENA_ALLOCATOR</constant> before including
+            the jemalloc header to select an arena for an individual container:
+            </para>
+            <programlisting>using Alloc = jemalloc::arena_allocator&lt;int&gt;;
+std::vector&lt;int, Alloc&gt; values{Alloc(arena)};</programlisting>
+            <para>Pass a valid arena index, for example one returned by
+            <link linkend="arenas.create"><mallctl>arenas.create</mallctl></link>.
+            The allocator bypasses the thread cache.  It does not own the arena;
+            destroy the container before resetting or destroying the arena.</para>
+          </listitem>
           </varlistentry>
         </variablelist>
       </para>
