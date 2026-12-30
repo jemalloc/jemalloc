@@ -166,18 +166,15 @@ tcache_alloc_large(tsd_t *tsd, arena_t *arena, tcache_t *tcache, size_t size,
 		tcache_bin_flush_stashed(tsd, tcache, bin, binind,
 		    /* is_small */ false);
 
-		ret = large_malloc(tsd_tsdn(tsd), arena, sz_s2u(size), zero);
-		if (ret == NULL) {
-			return NULL;
-		}
-	} else {
-		if (unlikely(zero)) {
-			size_t usize = sz_index2size(binind);
-			assert(usize <= tcache_max_get(tcache->tcache_slow));
-			memset(ret, 0, usize);
-		}
+		/* arena_stats_merge already counts each nmalloc as a request. */
+		return large_malloc(tsd_tsdn(tsd), arena, sz_s2u(size), zero);
 	}
 
+	if (unlikely(zero)) {
+		size_t usize = sz_index2size(binind);
+		assert(usize <= tcache_max_get(tcache->tcache_slow));
+		memset(ret, 0, usize);
+	}
 	if (config_stats) {
 		bin->tstats.nrequests++;
 	}
