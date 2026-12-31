@@ -114,6 +114,8 @@ struct arena_s {
 	 */
 	unsigned ind;
 
+	bool inherited;
+
 	/*
 	 * Base allocator, from which arena metadata are allocated.
 	 *

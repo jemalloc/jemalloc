@@ -111,6 +111,8 @@ bool opt_trust_madvise =
 #endif
     ;
 
+bool opt_experimental_fork_child_arena = false;
+
 bool opt_cache_oblivious =
 #ifdef JEMALLOC_CACHE_OBLIVIOUS
     true

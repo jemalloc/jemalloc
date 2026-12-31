@@ -248,6 +248,7 @@ TESTS_UNIT := \
 	$(srcroot)test/unit/extent_quantize.c \
 	${srcroot}test/unit/fb.c \
 	$(srcroot)test/unit/fork.c \
+	$(srcroot)test/unit/fork_child_arena.c \
 	${srcroot}test/unit/fxp.c \
 	${srcroot}test/unit/san.c \
 	${srcroot}test/unit/san_prof.c \

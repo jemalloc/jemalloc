@@ -135,6 +135,7 @@ CTL_PROTO(opt_lg_page)
 CTL_PROTO(opt_cache_oblivious)
 CTL_PROTO(opt_debug_double_free_max_scan)
 CTL_PROTO(opt_trust_madvise)
+CTL_PROTO(opt_experimental_fork_child_arena)
 CTL_PROTO(opt_experimental_hpa_start_huge_if_thp_always)
 CTL_PROTO(opt_experimental_hpa_enforce_hugify)
 CTL_PROTO(opt_experimental_hpa_sec_trim)
@@ -573,6 +574,8 @@ static const ctl_named_node_t opt_node[] = {{NAME("abort"), CTL(opt_abort)},
 #endif /* DYNAMIC_PAGE_SIZE */
     {NAME("cache_oblivious"), CTL(opt_cache_oblivious)},
     {NAME("trust_madvise"), CTL(opt_trust_madvise)},
+    {NAME("experimental_fork_child_arena"),
+        CTL(opt_experimental_fork_child_arena)},
     {NAME("experimental_hpa_start_huge_if_thp_always"),
         CTL(opt_experimental_hpa_start_huge_if_thp_always)},
     {NAME("experimental_hpa_enforce_hugify"),
@@ -1602,6 +1605,24 @@ ctl_arena_init(tsd_t *tsd, const arena_config_t *config) {
 	return arena_ind;
 }
 
+unsigned
+ctl_arena_create_default(tsd_t *tsd) {
+	unsigned ind;
+
+	malloc_mutex_lock(tsd_tsdn(tsd), &ctl_mtx);
+	if (ctl_initialized) {
+		ind = ctl_arena_init(tsd, &arena_config_default);
+	} else {
+		ind = narenas_total_get();
+		if (arena_init(tsd_tsdn(tsd), ind, &arena_config_default)
+		    == NULL) {
+			ind = UINT_MAX;
+		}
+	}
+	malloc_mutex_unlock(tsd_tsdn(tsd), &ctl_mtx);
+	return ind;
+}
+
 static void
 ctl_background_thread_stats_read(tsdn_t *tsdn) {
 	background_thread_stats_t *stats = &ctl_stats->background_thread;
@@ -2583,6 +2604,8 @@ CTL_RO_NL_GEN(opt_cache_oblivious, opt_cache_oblivious, bool)
 CTL_RO_NL_GEN(
     opt_debug_double_free_max_scan, opt_debug_double_free_max_scan, unsigned)
 CTL_RO_NL_GEN(opt_trust_madvise, opt_trust_madvise, bool)
+CTL_RO_NL_GEN(opt_experimental_fork_child_arena,
+    opt_experimental_fork_child_arena, bool)
 CTL_RO_NL_GEN(opt_experimental_hpa_start_huge_if_thp_always,
     opt_experimental_hpa_start_huge_if_thp_always, bool)
 CTL_RO_NL_GEN(opt_experimental_hpa_enforce_hugify,

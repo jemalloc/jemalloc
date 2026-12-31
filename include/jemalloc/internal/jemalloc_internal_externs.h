@@ -38,6 +38,7 @@ extern zero_realloc_action_t opt_zero_realloc_action;
 extern const char *const     zero_realloc_mode_names[];
 extern atomic_zu_t           zero_realloc_count;
 extern bool                  opt_cache_oblivious;
+extern bool                  opt_experimental_fork_child_arena;
 extern unsigned              opt_debug_double_free_max_scan;
 extern size_t                opt_calloc_madvise_threshold;
 extern bool                  opt_disable_large_size_classes;

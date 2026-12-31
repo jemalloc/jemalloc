@@ -208,4 +208,5 @@ jemalloc_postfork_child(void) {
 	arenas_management_postfork_child(tsd_tsdn(tsd));
 	tcache_postfork_child(tsd_tsdn(tsd));
 	ctl_postfork_child(tsd_tsdn(tsd));
+	fork_child_arena_switch(tsd);
 }
