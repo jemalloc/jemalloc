@@ -1153,6 +1153,7 @@ TEST_END
 static const ctl_field_t hpa_set_fields[] = {
 	{"size_max", "size_max", ctl_field_size},
 	{"nshards", "nshards", ctl_field_unsigned},
+	{"active_nshards", "active_nshards", ctl_field_unsigned},
 };
 
 static const ctl_field_t hpa_set_shard_fields[] = {
@@ -1248,8 +1249,8 @@ expect_hpa_set_shards(json_fragment_t set, const char *set_prefix, bool mutex) {
 /* Checks stats.hpa_shard_sets, printed with mutex stats if mutex. */
 static void
 expect_hpa_shard_sets(json_fragment_t stats, bool mutex) {
-	const char *const set_keys[] = {
-	    "ind", "size_max", "nshards", "hpa_shard", "shards", "mutexes"};
+	const char *const set_keys[] = {"ind", "size_max", "nshards",
+	    "active_nshards", "hpa_shard", "shards", "mutexes"};
 	size_t nset_keys = ARRAY_COUNT(set_keys) - (mutex ? 0 : 1);
 
 	json_fragment_t sets;
@@ -1446,11 +1447,16 @@ expect_hpa_set_table(const char *buf, const char *summary_end,
 	malloc_snprintf(name, sizeof(name), "%s.nshards", set_prefix);
 	assert_d_eq(mallctl(name, &nshards, &sz, NULL, 0), 0,
 	    "mallctl failed for %s", name);
+	unsigned active_nshards;
+	malloc_snprintf(name, sizeof(name), "%s.active_nshards", set_prefix);
+	assert_d_eq(mallctl(name, &active_nshards, &sz, NULL, 0), 0,
+	    "mallctl failed for %s", name);
 	size_t size_max = read_size_field(set_prefix, "size_max");
 	char   line[256];
 	malloc_snprintf(line, sizeof(line),
-	    "hpa_shard_sets[%u]: sizes (%zu,%zu], nshards: %u", i, size_min,
-	    size_max, nshards);
+	    "hpa_shard_sets[%u]: sizes (%zu,%zu], nshards: %u, "
+	    "active_nshards: %u",
+	    i, size_min, size_max, nshards, active_nshards);
 	expect_u_eq(count_lines(begin, section_end, line, true), 1,
 	    "set %u: header", i);
 

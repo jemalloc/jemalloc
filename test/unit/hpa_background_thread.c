@@ -28,7 +28,8 @@ TEST_BEGIN(test_hpa_background_thread_a0_initialized) {
 	 */
 	hpa_shard_sets_t *sets = &hpa_shard_sets_global;
 	bool              on_sets = pa_shard_on_hpa_sets(&a0->pa_shard);
-	expect_b_eq(on_sets, opt_hpa_shard_sets,
+	expect_b_eq(on_sets,
+	    hpa_shard_sets_config_enabled(&opt_hpa_shard_sets_nshards),
 	    "Arena 0 should be on the HPA shard sets if they are on");
 	expect_true(atomic_load_b(&a0->pa_shard.use_hpa, ATOMIC_RELAXED),
 	    "Arena 0 should use the HPA");

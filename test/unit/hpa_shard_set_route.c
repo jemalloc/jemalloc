@@ -55,7 +55,7 @@ last_set_size_max(void) {
 TEST_BEGIN(test_boot) {
 	test_skip_if(!hpa_supported());
 
-	expect_true(opt_hpa && opt_hpa_shard_sets, "set by main() and the .sh");
+	expect_true(opt_hpa && hpa_shard_sets_config_enabled(&opt_hpa_shard_sets_nshards), "set by main() and the .sh");
 	expect_true(hpa_shard_sets_global.initialized,
 	    "malloc_init should boot the sets");
 	expect_u_eq(hpa_shard_sets_global.nsets, NSETS, "unexpected layout");

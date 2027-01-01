@@ -196,9 +196,8 @@ unsigned opt_debug_double_free_max_scan =
 size_t opt_calloc_madvise_threshold = CALLOC_MADVISE_THRESHOLD_DEFAULT;
 
 /* The global hpa, and whether it's on. */
-bool             opt_hpa = false;
-/* Off by default: every arena keeps its own HPA shard. */
-bool                    opt_hpa_shard_sets = false;
+bool opt_hpa = false;
+/* Disabled by default: every arena keeps its own HPA shard. */
 hpa_shard_sets_config_t opt_hpa_shard_sets_nshards;
 hpa_shard_opts_t opt_hpa_opts;
 sec_opts_t       opt_hpa_sec_opts;
