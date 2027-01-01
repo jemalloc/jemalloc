@@ -1318,7 +1318,11 @@ JEMALLOC_ATTR(malloc) je_pvalloc(size_t size) {
 	 * This is the only difference from je_valloc - size is rounded up to
 	 * a PAGE multiple.
 	 */
-	dopts.item_size = PAGE_CEILING(size);
+	/*
+	 * PAGE_CEILING(size) wraps to 0 for sizes within a page of
+	 * SIZE_MAX; saturate instead so the request fails with ENOMEM.
+	 */
+	dopts.item_size = (size > SIZE_MAX - (PAGE - 1)) ? SIZE_MAX : PAGE_CEILING(size);
 	dopts.alignment = PAGE;
 
 	imalloc(&sopts, &dopts);
