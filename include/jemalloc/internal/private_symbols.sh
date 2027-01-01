@@ -48,7 +48,8 @@ cat <<"EOF"
 # Handle lines like:
 #   353 00008098 SECT4  notype       External     | opt_junk
 #   3F1 00000000 SECT7  notype ()    External     | malloc_initialized
-($3 ~ /^SECT[0-9]+/ && $(NF-2) == "External" && !($NF in exported_symbols)) {
+($3 ~ /^SECT[0-9]+/ && $(NF-2) == "External" && !($NF in exported_symbols) &&
+ $NF ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
   print $NF
 }
 EOF
