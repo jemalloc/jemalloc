@@ -495,12 +495,6 @@ prof_getpid(void) {
 	return os_process_id();
 }
 
-/*
- * This buffer is rather large for stack allocation, so use a single buffer for
- * all profile dumps; protected by prof_dump_mtx.
- */
-static char prof_dump_buf[PROF_DUMP_BUFSIZE];
-
 typedef struct prof_dump_arg_s prof_dump_arg_t;
 struct prof_dump_arg_s {
 	/*
@@ -645,8 +639,9 @@ prof_dump(
 
 	prof_dump_open(&arg, filename);
 	buf_writer_t buf_writer;
+	char prof_dump_buf[PROF_DUMP_BUFSIZE < 4096 ? PROF_DUMP_BUFSIZE : 4096];
 	bool err = buf_writer_init(tsd_tsdn(tsd), &buf_writer, prof_dump_flush,
-	    &arg, prof_dump_buf, PROF_DUMP_BUFSIZE);
+	    &arg, prof_dump_buf, sizeof(prof_dump_buf));
 	assert(!err);
 	prof_dump_impl(tsd, buf_writer_cb, &buf_writer, tdata, leakcheck);
 	prof_dump_maps(&buf_writer, maps);
