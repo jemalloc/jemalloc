@@ -62,12 +62,17 @@ TEST_BEGIN(test_san_bump_alloc) {
 	arena_t *arena = arena_get(tsdn, arena_ind, false);
 	pac_t   *pac = &arena->pa_shard.pac;
 
+	size_t   mapped = pac_mapped(pac);
 	size_t   alloc_size = PAGE * 16;
 	size_t   alloc_n = alloc_size / sizeof(unsigned);
 	edata_t *edata = san_bump_alloc(
 	    tsdn, &sba, pac, pac_ehooks_get(pac), alloc_size, /* zero */ false);
 
 	expect_ptr_not_null(edata, "Failed to allocate edata");
+	if (config_stats) {
+		expect_zu_eq(pac_mapped(pac), mapped + SBA_RETAINED_ALLOC_SIZE,
+		    "The new region should count as mapped");
+	}
 	expect_u_eq(edata_arena_ind_get(edata), arena_ind,
 	    "Edata was assigned an incorrect arena id");
 	expect_zu_eq(edata_size_get(edata), alloc_size,
