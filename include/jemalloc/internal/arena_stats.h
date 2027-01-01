@@ -63,6 +63,7 @@ struct arena_stats_s {
 	size_t resident;       /* Derived. */
 	size_t metadata_thp;   /* Derived. */
 	size_t mapped;         /* Derived. */
+	size_t retained;       /* Derived. */
 
 	atomic_zu_t internal;
 
