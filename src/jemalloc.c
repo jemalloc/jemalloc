@@ -1748,7 +1748,7 @@ irealloc_fastpath(void *ptr, size_t size, void **ret_out) {
 	assert(size != 0);
 	tsd_t           *tsd = tsd_get(false);
 	emap_alloc_ctx_t alloc_ctx;
-	if (unlikely(tsd == NULL || size > SC_LOOKUP_MAXCLASS
+	if (unlikely(tsd == NULL || size > SC_LOOKUP_MAXCLASS || !tsd_fast(tsd)
 	        || emap_alloc_ctx_try_lookup_fast(
 	            tsd, &arena_emap_global, ptr, &alloc_ctx)
 	        || !alloc_ctx.slab)) {
